@@ -278,6 +278,7 @@ sinkOutput sink =
     , llmOutputErrorLine = hPutStrLn stderr
     , llmOutputContext = MainContext
     , llmOutputVerbosity = VerbosityHigh
+    , llmOutputWidth = 80
     , llmOutputTranscript = Nothing
     }
 

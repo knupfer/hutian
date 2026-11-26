@@ -7,6 +7,10 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Added
 
+- Markdown tables in streamed model output are aligned with pipe separators
+  and wrapped to the terminal width. Tables are buffered until the next
+  non-table line, support alignment markers, escaped pipes, and pipes inside
+  code spans, and use display width for wide characters.
 - A `tasty-bench` suite for the paths a session exercises: a full model reply
   streamed through the Markdown/ANSI presenter (including a 2000-chunk fast
   decode), a 1 MiB shell result through the captured and streamed output paths,

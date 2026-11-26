@@ -123,6 +123,102 @@ unitTests =
         assertBool "dimmed fence markers" ("\ESC[38;2;100;136;97m" `isInfixOf` dimmed)
         assertBool "base colour is unchanged" (thinkingBase `isInfixOf` dimmed)
         stripAnsi dimmed @?= source
+    , testCase "tables align columns and keep pipe separators" $ do
+        let source = "| Name | Age |\n| --- | ---: |\n| Ada | 36 |\n| Bob | 7 |\n"
+            expected =
+              "| Name | Age |\n"
+                ++ "| ---- | --- |\n"
+                ++ "| Ada  |  36 |\n"
+                ++ "| Bob  |   7 |"
+        stripAnsi (renderAll source) @?= expected
+    , testCase "table alignment markers pad each column" $ do
+        let source = "| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n"
+            expected =
+              "| L   |  C  |   R |\n"
+                ++ "| --- | --- | --- |\n"
+                ++ "| a   |  b  |   c |"
+        stripAnsi (renderAll source) @?= expected
+    , testCase "table columns use display width for wide characters" $ do
+        let rendered = stripAnsi (renderAll "| A | B |\n| --- | --- |\n| 漢 | x |\n")
+        assertBool
+          ("wide character should occupy two cells: " ++ show rendered)
+          ("| 漢  |" `isInfixOf` rendered)
+    , testCase "table cells handle escaped pipes and code spans" $ do
+        let rendered =
+              stripAnsi
+                (renderAll "| A | B |\n| --- | --- |\n| x \\| y | `p \\| q` |\n")
+            outputLines = lines rendered
+        assertBool
+          "escaped pipe should become a literal cell character"
+          ("x | y" `isInfixOf` rendered)
+        assertBool
+          "a pipe inside a code span should stay escaped"
+          ("`p \\| q`" `isInfixOf` rendered)
+        assertBool
+          ("table lines should stay aligned: " ++ show outputLines)
+          (allEqual (map length outputLines))
+    , testCase "tables wrap long cells to the available width" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | 1234567890 |\n"
+            rendered = stripAnsi (renderAllWidth 15 source)
+            outputLines = lines rendered
+        assertBool
+          ("table line exceeded the width: " ++ show outputLines)
+          (all ((<= 15) . length) outputLines)
+        assertBool
+          "the long cell should wrap"
+          ("12345" `isInfixOf` rendered && "67890" `isInfixOf` rendered)
+    , testCase "a table too wide for the terminal falls back to its source" $ do
+        let source =
+              "| A | B | C | D | E | F | G | H | I | J |\n"
+                ++ "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                ++ "| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |\n"
+                ++ "after\n"
+        stripAnsi (renderAllWidth 10 source) @?= source
+    , testCase "a table ending at EOF still flushes its last row" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+            expected =
+              "| A   | B   |\n"
+                ++ "| --- | --- |\n"
+                ++ "| 1   | 2   |"
+        stripAnsi (renderAll source) @?= expected
+    , testCase "tables keep the dim base color and reset each line" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+            rendered = renderAllWithWidth (DimMarkdown thinkingBase) 80 source
+            expected =
+              "| A   | B   |\n"
+                ++ "| --- | --- |\n"
+                ++ "| 1   | 2   |"
+        assertBool "dim base colour" (thinkingBase `isInfixOf` rendered)
+        assertBool
+          ("each table line resets: " ++ show (lines rendered))
+          (all ("\ESC[0m" `isSuffixOf`) (lines rendered))
+        stripAnsi rendered @?= expected
+    , testCase "a table streams across chunks without changing its layout" $ do
+        let source = "| Name | Age |\n| --- | ---: |\n| Ada | 36 |\n| Bob | 7 |\n"
+            (state1, output1) =
+              renderMarkdown
+                initialMarkdownState
+                (Text.pack "| Name | Age |\n| --- | ---: |\n")
+            (state2, output2) =
+              renderMarkdown
+                state1
+                (Text.pack "| Ada | 36 |\n| Bob | 7 |\n")
+        output1 @?= ""
+        output1 ++ output2 ++ finishMarkdown state2 @?= renderAll source
+    , testCase "a non-table line flushes the buffered table" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\nafter\n"
+            expected =
+              "| A   | B   |\n"
+                ++ "| --- | --- |\n"
+                ++ "| 1   | 2   |\n"
+                ++ "after\n"
+        stripAnsi (renderAll source) @?= expected
+    , testCase "a pipe line without a delimiter is not a table" $ do
+        let source = "| not | a table |\nplain\n"
+        stripAnsi (renderAll source) @?= source
+    , testCase "a list item with a pipe is not a table header" $ do
+        let source = "- not | a table\n| --- | --- |\n"
+        stripAnsi (renderAll source) @?= "- not | a table\n| --- | --- |"
     , testCase "fenced code uses its language lexer" $ do
         let source = "```haskell\nmain = putStrLn \"hi\"\n```\n"
             plain = renderAll "```\nmain = putStrLn \"hi\"\n```\n"
@@ -168,18 +264,32 @@ propertyTests =
 renderAll :: String -> String
 renderAll = renderAllWith NormalMarkdown
 
+renderAllWidth :: Int -> String -> String
+renderAllWidth = renderAllWithWidth NormalMarkdown
+
 thinkingBase :: String
 thinkingBase = "\ESC[38;2;130;130;130m"
 
 renderAllWith :: MarkdownFlavor -> String -> String
-renderAllWith flavor source =
-  let (state, rendered) = renderMarkdownWith flavor initialMarkdownState (Text.pack source)
+renderAllWith flavor = renderAllWithWidth flavor defaultMarkdownWidth
+
+renderAllWithWidth :: MarkdownFlavor -> Int -> String -> String
+renderAllWithWidth flavor width source =
+  let (state, rendered) =
+        renderMarkdownWith
+          flavor
+          (initialMarkdownStateWithWidth width)
+          (Text.pack source)
    in rendered ++ finishMarkdownWith flavor state
+
+allEqual :: [Int] -> Bool
+allEqual [] = True
+allEqual (first : rest) = all (== first) rest
 
 prop_preservesText :: String -> Property
 prop_preservesText source =
   let clean = filter (not . isControl) source
-   in stripAnsi (renderAll clean) === clean
+   in notElem '|' clean ==> stripAnsi (renderAll clean) === clean
 
 prop_chunking :: String -> Property
 prop_chunking source =
@@ -210,7 +320,8 @@ prop_resetsStyles source =
 prop_basePreservesText :: String -> Property
 prop_basePreservesText source =
   let clean = filter (not . isControl) source
-   in stripAnsi (renderAllWith (DimMarkdown "\ESC[38;5;245m") clean) === clean
+   in notElem '|' clean
+        ==> stripAnsi (renderAllWith (DimMarkdown "\ESC[38;5;245m") clean) === clean
 
 prop_sanitizesControls :: String -> Property
 prop_sanitizesControls source =

@@ -5,6 +5,7 @@ module Hutian.Llm.Presentation
   ( StreamPresenter
   , initialStreamPresenter
   , initialStreamPresenterIn
+  , initialStreamPresenterInWidth
   , presentStreamEvent
   , finishPresentation
   ) where
@@ -15,8 +16,9 @@ import Hutian.Llm.Stream (StreamEvent (..))
 import Hutian.Markdown
   ( MarkdownFlavor (..)
   , MarkdownState
+  , defaultMarkdownWidth
   , finishMarkdownWith
-  , initialMarkdownState
+  , initialMarkdownStateWithWidth
   , renderMarkdownWith
   )
 import Hutian.Render
@@ -38,6 +40,7 @@ import Hutian.Verbosity
 data StreamPresenter = StreamPresenter
   { presenterRenderMode :: RenderMode
   , presenterContext :: TurnContext
+  , presenterWidth :: Int
   , presenterReasoning :: MarkdownState
   , presenterReasoningStarted :: Bool
   , presenterAnswer :: MarkdownState
@@ -45,16 +48,21 @@ data StreamPresenter = StreamPresenter
   }
 
 initialStreamPresenter :: StreamPresenter
-initialStreamPresenter = initialStreamPresenterIn VerbosityHigh MainContext
+initialStreamPresenter =
+  initialStreamPresenterInWidth defaultMarkdownWidth VerbosityHigh MainContext
 
 initialStreamPresenterIn :: Verbosity -> TurnContext -> StreamPresenter
-initialStreamPresenterIn verbosity context =
+initialStreamPresenterIn = initialStreamPresenterInWidth defaultMarkdownWidth
+
+initialStreamPresenterInWidth :: Int -> Verbosity -> TurnContext -> StreamPresenter
+initialStreamPresenterInWidth width verbosity context =
   StreamPresenter
     { presenterRenderMode = renderMode verbosity context
     , presenterContext = context
-    , presenterReasoning = initialMarkdownState
+    , presenterWidth = width
+    , presenterReasoning = initialMarkdownStateWithWidth width
     , presenterReasoningStarted = False
-    , presenterAnswer = initialMarkdownState
+    , presenterAnswer = initialMarkdownStateWithWidth width
     , presenterAnswerStarted = False
     }
 
@@ -133,7 +141,7 @@ flushReasoning presenter
 resetReasoning :: StreamPresenter -> StreamPresenter
 resetReasoning presenter =
   presenter
-    { presenterReasoning = initialMarkdownState
+    { presenterReasoning = initialMarkdownStateWithWidth (presenterWidth presenter)
     , presenterReasoningStarted = False
     }
 

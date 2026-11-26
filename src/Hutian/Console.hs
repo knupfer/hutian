@@ -54,7 +54,7 @@ import Hutian.Highlight (sanitize, sanitizeOutput)
 import Hutian.Markdown
   ( MarkdownFlavor (..)
   , finishMarkdownWith
-  , initialMarkdownState
+  , initialMarkdownStateWithWidth
   , renderMarkdownWith
   )
 import Hutian.Render
@@ -241,21 +241,22 @@ consoleWriteSystemPrompt context prompt = do
 consoleWriteToolDefinitions :: TurnContext -> [String] -> IO ()
 consoleWriteToolDefinitions _ [] = pure ()
 consoleWriteToolDefinitions context summaries = do
+  width <- consoleWidth
   consoleWrite
     ( toolsPromptText
         context
-        (renderedMarkdown (sanitizeOutput (intercalate "\n" summaries)))
+        (renderedMarkdown width (sanitizeOutput (intercalate "\n" summaries)))
     )
   consoleFlush
 
 -- | Render Markdown with the same dim palette as thinking blocks.
-renderedMarkdown :: String -> String
-renderedMarkdown source =
+renderedMarkdown :: Int -> String -> String
+renderedMarkdown width source =
   let flavor = DimMarkdown grayForeground
       (state, output) =
         renderMarkdownWith
           flavor
-          initialMarkdownState
+          (initialMarkdownStateWithWidth width)
           (Text.pack source)
       trailing = finishMarkdownWith flavor state
    in output ++ trailing

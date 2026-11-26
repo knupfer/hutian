@@ -15,6 +15,7 @@ import Data.Maybe (fromMaybe)
 import Hutian.Command (TerminalInput (..), classifyTerminalInput)
 import Hutian.Console
   ( consoleIsInteractive
+  , consoleWidth
   , consoleWriteErrorLine
   , printOutputLabelIn
   , withGrayOutput
@@ -190,8 +191,8 @@ runModelTurn
   -> String
   -> IO (Conversation, LlmResult)
 runModelTurn interrupt settings runtime conversation prompt = do
-  let output = llmOutputFor runtime
-      transcript = toolRuntimeTranscript runtime
+  output <- llmOutputFor runtime
+  let transcript = toolRuntimeTranscript runtime
       context = toolRuntimeContext runtime
       recordAssistant result =
         case (llmResponseText result, llmToolCalls result) of
@@ -323,20 +324,23 @@ runAgent env parent presentation agentName agent prompt = do
 -- | The output sink for one runtime, so the initial request and every
 -- continuation use the same palette and verbosity. The presentation event is
 -- routed through the runtime's output, which drops it in batch mode.
-llmOutputFor :: ToolRuntime -> LlmOutput
-llmOutputFor runtime =
-  LlmOutput
-    { llmOutputWrite =
-        outputPresent (toolRuntimeOutput runtime) . PresentChunk
-    , llmOutputErrorLine = \message -> do
-        recordTranscriptMaybe
-          (toolRuntimeTranscript runtime)
-          (TranscriptDiagnostic message)
-        consoleWriteErrorLine message
-    , llmOutputContext = toolRuntimeContext runtime
-    , llmOutputVerbosity = toolRuntimeVerbosity runtime
-    , llmOutputTranscript = toolRuntimeTranscript runtime
-    }
+llmOutputFor :: ToolRuntime -> IO LlmOutput
+llmOutputFor runtime = do
+  width <- consoleWidth
+  pure
+    LlmOutput
+      { llmOutputWrite =
+          outputPresent (toolRuntimeOutput runtime) . PresentChunk
+      , llmOutputErrorLine = \message -> do
+          recordTranscriptMaybe
+            (toolRuntimeTranscript runtime)
+            (TranscriptDiagnostic message)
+          consoleWriteErrorLine message
+      , llmOutputContext = toolRuntimeContext runtime
+      , llmOutputVerbosity = toolRuntimeVerbosity runtime
+      , llmOutputWidth = width
+      , llmOutputTranscript = toolRuntimeTranscript runtime
+      }
 
 runTerminalInput :: FilePath -> Maybe Transcript -> Conversation -> String -> IO Conversation
 runTerminalInput workingDirectory transcript conversation text =

@@ -121,6 +121,16 @@ tests =
           "subagent answer is dim"
           (grayForeground `isInfixOf` subagentAnswerOutput)
         Text.count (Text.pack "cheap.answer") (Text.pack subagentAnswerOutput) @?= 1
+    , testCase "table layout uses the presenter width" $ do
+        let output =
+              finishedAllWithWidth
+                15
+                VerbosityHigh
+                MainContext
+                [contentEvent "| A | B |\n| --- | --- |\n| 1 | 1234567890 |\n"]
+        assertBool
+          "long table cell should wrap at the presenter width"
+          ("12345" `isInfixOf` output && "67890" `isInfixOf` output)
     , testCase "high subagent answers use the dim style" $ do
         let output =
               presentAllWith
@@ -147,6 +157,15 @@ presentAllWith verbosity context =
 finishAll :: [StreamEvent] -> String
 finishAll events =
   let (presenter, _) = foldl presentStep (initialStreamPresenter, "") events
+   in snd (finishPresentation presenter)
+
+finishedAllWithWidth :: Int -> Verbosity -> TurnContext -> [StreamEvent] -> String
+finishedAllWithWidth width verbosity context events =
+  let (presenter, _) =
+        foldl
+          presentStep
+          (initialStreamPresenterInWidth width verbosity context, "")
+          events
    in snd (finishPresentation presenter)
 
 presentStep :: (StreamPresenter, String) -> StreamEvent -> (StreamPresenter, String)

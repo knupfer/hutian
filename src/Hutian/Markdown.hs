@@ -1,8 +1,11 @@
--- | Lightweight streaming ANSI highlighter for Markdown replies.
+-- | Lightweight streaming ANSI highlighter for Markdown replies. Tables are
+-- buffered until their last row so columns can be aligned to the terminal.
 module Hutian.Markdown
   ( MarkdownFlavor (..)
   , MarkdownState
+  , defaultMarkdownWidth
   , initialMarkdownState
+  , initialMarkdownStateWithWidth
   , renderMarkdown
   , renderMarkdownWith
   , renderMarkdownRows
@@ -10,8 +13,21 @@ module Hutian.Markdown
   , finishMarkdownWith
   ) where
 
-import Data.Char (isDigit, isSpace)
-import Data.List (intercalate, isPrefixOf, mapAccumL)
+import Data.Char
+  ( GeneralCategory (..)
+  , generalCategory
+  , isDigit
+  , isSpace
+  )
+import Data.List
+  ( dropWhileEnd
+  , elemIndex
+  , intercalate
+  , isPrefixOf
+  , mapAccumL
+  , transpose
+  )
+import Data.Maybe (isNothing)
 import qualified Data.Text as Text
 import qualified Hutian.Ansi as Ansi
 import Hutian.Highlight (codeStyle, dimCodeStyle, highlightLines, sanitize, sanitizeChar)
@@ -21,6 +37,8 @@ data MarkdownState = MarkdownState
   , markdownFenceLanguage :: String
   , markdownFenceLines :: [String]
   , markdownPartial :: String
+  , markdownTable :: Maybe TableState
+  , markdownWidth :: Int
   }
 
 data Fence = Fence
@@ -28,8 +46,52 @@ data Fence = Fence
   , fenceLength :: Int
   }
 
+-- | The width used by the pure Markdown renderer when no terminal width is
+-- supplied. Callers with a terminal should use
+-- 'initialMarkdownStateWithWidth'.
+defaultMarkdownWidth :: Int
+defaultMarkdownWidth = 80
+
 initialMarkdownState :: MarkdownState
-initialMarkdownState = MarkdownState Nothing "" [] ""
+initialMarkdownState = initialMarkdownStateWithWidth defaultMarkdownWidth
+
+initialMarkdownStateWithWidth :: Int -> MarkdownState
+initialMarkdownStateWithWidth width =
+  MarkdownState
+    { markdownFence = Nothing
+    , markdownFenceLanguage = ""
+    , markdownFenceLines = []
+    , markdownPartial = ""
+    , markdownTable = Nothing
+    , markdownWidth = max 1 width
+    }
+
+data Alignment
+  = AlignLeft
+  | AlignCenter
+  | AlignRight
+  deriving stock (Eq, Show)
+
+data CellRole
+  = HeaderCell
+  | BodyCell
+  deriving stock (Eq, Show)
+
+-- | A header candidate is held for one line so the next line can confirm it is
+-- a delimiter row. Once confirmed, rows are buffered until a non-row line.
+data TableState
+  = TableCandidate String
+  | TableOpen TableBuffer
+
+-- | A table is buffered until the first non-row line, because column widths are
+-- only known after the last row. The source lines are kept so a table that
+-- cannot fit the terminal can fall back to its original text.
+data TableBuffer = TableBuffer
+  { tableHeaderCells :: [String]
+  , tableAlignments :: [Alignment]
+  , tableRows :: [[String]]
+  , tableSourceLines :: [String]
+  }
 
 -- | Whether output uses the normal palette or a dim base colour, as used by
 -- reasoning blocks and subagent answers.
@@ -57,7 +119,8 @@ renderMarkdownWith flavor state chunk =
 
 -- | Highlight already-wrapped Markdown rows for a live editor. Every input row
 -- produces exactly one output row, so the result can be rendered while the
--- user is still typing. Fenced code blocks are highlighted across rows.
+-- user is still typing. Fenced code blocks are highlighted across rows. Tables
+-- are left as typed because aligning them would require changing the row count.
 renderMarkdownRows :: [String] -> [String]
 renderMarkdownRows = go
   where
@@ -94,8 +157,9 @@ finishMarkdownWith flavor state =
         case markdownPartial state of
           "" -> (state, [])
           line -> renderLine context state line
-      (_, fenceLines) = flushFence context afterPartial
-   in intercalate "\n" (partialLines ++ fenceLines)
+      (afterTable, tableLines) = flushTable context afterPartial
+      (_, fenceLines) = flushFence context afterTable
+   in intercalate "\n" (partialLines ++ tableLines ++ fenceLines)
 
 splitCompleteLines :: String -> ([String], String)
 splitCompleteLines input =
@@ -128,10 +192,49 @@ renderLine context state line =
               }
           , [renderOutput (contextBase context) (styled (coloursFence colours) line)]
           )
+      | otherwise -> renderOutsideFence context state line
+  where
+    colours = contextColours context
+
+-- | Render a line outside a fenced code block. A line with a pipe is held for
+-- one line so the next line can confirm it is a table header; an open table
+-- holds every row until a non-row line arrives.
+renderOutsideFence :: MarkdownContext -> MarkdownState -> String -> (MarkdownState, [String])
+renderOutsideFence context state line =
+  case markdownTable state of
+    Just (TableOpen table)
+      | isTableBodyRow line ->
+          (state {markdownTable = Just (TableOpen (appendTableRow line table))}, [])
+      | otherwise ->
+          flushThenRender state line
+    Just (TableCandidate header) ->
+      case startTable header line of
+        Just table ->
+          (state {markdownTable = Just (TableOpen table)}, [])
+        Nothing -> flushThenRender state line
+    Nothing
+      | isTableHeaderCandidate line ->
+          (state {markdownTable = Just (TableCandidate line)}, [])
       | otherwise ->
           (state, [renderOutput (contextBase context) (renderNormal context line)])
   where
-    colours = contextColours context
+    flushThenRender current line' =
+      let (afterTable, tableLines) = flushTable context current
+          (afterLine, lineLines) = renderOutsideFence context afterTable line'
+       in (afterLine, tableLines ++ lineLines)
+
+flushTable :: MarkdownContext -> MarkdownState -> (MarkdownState, [String])
+flushTable context state =
+  case markdownTable state of
+    Nothing -> (state, [])
+    Just (TableCandidate line) ->
+      ( state {markdownTable = Nothing}
+      , [renderOutput (contextBase context) (renderNormal context line)]
+      )
+    Just (TableOpen table) ->
+      ( state {markdownTable = Nothing}
+      , renderTable context (markdownWidth state) table
+      )
 
 renderOutput :: String -> String -> String
 renderOutput base rendered = base ++ rendered ++ reset
@@ -192,23 +295,20 @@ spaceFollows value =
     ' ' : _ -> True
     _ -> False
 
-renderList :: MarkdownContext -> String -> Maybe String
-renderList context line =
+data ListParts = ListParts
+  { listIndent :: String
+  , listMarker :: String
+  , listRest :: String
+  }
+
+listParts :: String -> Maybe ListParts
+listParts line =
   let (indent, rest) = span (== ' ') line
-      restore = restoreForeground (contextBase context)
-      colours = contextColours context
-      markerColour = Ansi.styleCode (coloursMarker colours)
    in case rest of
         marker : after
           | marker `elem` ("-*+" :: String)
           , spaceFollows after ->
-              Just
-                ( indent
-                    ++ markerColour
-                    ++ [marker]
-                    ++ restore
-                    ++ highlightInline context after
-                )
+              Just (ListParts indent [marker] after)
         _ ->
           let (digits, afterDigits) = span isDigit rest
            in case afterDigits of
@@ -216,15 +316,387 @@ renderList context line =
                   | not (null digits)
                   , delimiter `elem` (".)" :: String)
                   , spaceFollows after ->
-                      Just
-                        ( indent
-                            ++ markerColour
-                            ++ digits
-                            ++ [delimiter]
-                            ++ restore
-                            ++ highlightInline context after
-                        )
+                      Just (ListParts indent (digits ++ [delimiter]) after)
                 _ -> Nothing
+
+renderList :: MarkdownContext -> String -> Maybe String
+renderList context line =
+  case listParts line of
+    Nothing -> Nothing
+    Just parts ->
+      let restore = restoreForeground (contextBase context)
+          markerColour = Ansi.styleCode (coloursMarker (contextColours context))
+       in Just
+            ( listIndent parts
+                ++ markerColour
+                ++ listMarker parts
+                ++ restore
+                ++ highlightInline context (listRest parts)
+            )
+
+-- * Tables
+
+-- | A line that could be a GFM table header. The next line decides whether it
+-- is one; a block-level construct is never treated as a header.
+isTableHeaderCandidate :: String -> Bool
+isTableHeaderCandidate line =
+  not (null (trim line))
+    && hasUnescapedPipe line
+    && not (isHorizontalRule line)
+    && not (isBlockQuote line)
+    && isNothing (headingLevel line)
+    && isNothing (fenceStart line)
+    && isNothing (listParts line)
+
+isTableBodyRow :: String -> Bool
+isTableBodyRow line =
+  not (null (trim line)) && hasUnescapedPipe line
+
+startTable :: String -> String -> Maybe TableBuffer
+startTable headerLine delimiterLine = do
+  headerCells <- parseTableRow headerLine
+  alignments <- parseDelimiter delimiterLine
+  if length headerCells == length alignments
+    then
+      Just
+        TableBuffer
+          { tableHeaderCells = headerCells
+          , tableAlignments = alignments
+          , tableRows = []
+          , tableSourceLines = [headerLine, delimiterLine]
+          }
+    else Nothing
+
+appendTableRow :: String -> TableBuffer -> TableBuffer
+appendTableRow line table =
+  case parseTableRow line of
+    Nothing -> table
+    Just cells ->
+      table
+        { tableRows =
+            tableRows table
+              ++ [normalizeRow (length (tableAlignments table)) cells]
+        , tableSourceLines = tableSourceLines table ++ [line]
+        }
+
+parseTableRow :: String -> Maybe [String]
+parseTableRow line
+  | not (hasUnescapedPipe line) = Nothing
+  | otherwise =
+      let text = trim line
+          cells = splitOnPipes text
+          withoutLeading = if startsWithPipe text then drop 1 cells else cells
+          withoutTrailing =
+            if endsWithUnescapedPipe text
+              then dropLast withoutLeading
+              else withoutLeading
+       in Just (map trim withoutTrailing)
+  where
+    dropLast [] = []
+    dropLast values = init values
+
+parseDelimiter :: String -> Maybe [Alignment]
+parseDelimiter line = do
+  cells <- parseTableRow line
+  if null cells then Nothing else traverse delimiterCell cells
+  where
+    delimiterCell cell =
+      let trimmed = trim cell
+          (leftAligned, afterLeft) =
+            case trimmed of
+              ':' : rest -> (True, rest)
+              _ -> (False, trimmed)
+          (rightAligned, core) =
+            case reverse afterLeft of
+              ':' : rest -> (True, reverse rest)
+              _ -> (False, afterLeft)
+       in if not (null core) && all (== '-') core
+            then
+              Just $ case (leftAligned, rightAligned) of
+                (True, True) -> AlignCenter
+                (False, True) -> AlignRight
+                _ -> AlignLeft
+            else Nothing
+
+hasUnescapedPipe :: String -> Bool
+hasUnescapedPipe line = length (splitOnPipes (trim line)) > 1
+
+startsWithPipe :: String -> Bool
+startsWithPipe text =
+  case text of
+    '|' : _ -> True
+    _ -> False
+
+endsWithUnescapedPipe :: String -> Bool
+endsWithUnescapedPipe text =
+  case reverse text of
+    '|' : rest -> even (length (takeWhile (== '\\') rest))
+    _ -> False
+
+-- | Split a table row on pipes outside code spans. An escaped pipe outside a
+-- code span becomes a literal pipe; backslashes elsewhere are preserved.
+splitOnPipes :: String -> [String]
+splitOnPipes = go [] [] 0
+  where
+    go cells current codeTicks input =
+      case input of
+        [] -> reverse (reverse current : cells)
+        '\\' : '|' : rest
+          | codeTicks == 0 -> go cells ('|' : current) codeTicks rest
+        '\\' : character : rest ->
+          go cells (character : '\\' : current) codeTicks rest
+        ['\\'] -> go cells ('\\' : current) codeTicks []
+        '`' : rest ->
+          let (ticks, after) = span (== '`') rest
+              run = '`' : ticks
+              runLength = length run
+           in if codeTicks == 0
+                then go cells (reverse run ++ current) runLength after
+                else
+                  if codeTicks == runLength
+                    then go cells (reverse run ++ current) 0 after
+                    else go cells (reverse run ++ current) codeTicks after
+        '|' : rest
+          | codeTicks == 0 -> go (reverse current : cells) [] 0 rest
+          | otherwise -> go cells ('|' : current) codeTicks rest
+        character : rest -> go cells (character : current) codeTicks rest
+
+normalizeRow :: Int -> [String] -> [String]
+normalizeRow count cells = take count (cells ++ repeat "")
+
+renderTable :: MarkdownContext -> Int -> TableBuffer -> [String]
+renderTable context width table =
+  case tableWidths width table of
+    Nothing ->
+      map
+        (renderOutput base . renderNormal context)
+        (tableSourceLines table)
+    Just widths ->
+      let headerChunks = wrapCells widths (tableHeaderCells table)
+          bodyChunks =
+            [ wrapCells widths (normalizeRow columnCount row)
+            | row <- tableRows table
+            ]
+          headerLines =
+            renderPhysicalRows
+              context
+              widths
+              HeaderCell
+              (tableAlignments table)
+              headerChunks
+          separator = renderSeparator context widths
+          bodyLines =
+            concatMap
+              (renderPhysicalRows context widths BodyCell (tableAlignments table))
+              bodyChunks
+       in headerLines ++ [separator] ++ bodyLines
+  where
+    base = contextBase context
+    columnCount = length (tableAlignments table)
+
+renderPhysicalRows
+  :: MarkdownContext
+  -> [Int]
+  -> CellRole
+  -> [Alignment]
+  -> [[String]]
+  -> [String]
+renderPhysicalRows context widths role alignments chunks =
+  [ renderOutput base (renderRow (chunksAt index))
+  | index <- [0 .. height - 1]
+  ]
+  where
+    base = contextBase context
+    pipe = renderPipe context
+    height = maximum (1 : map length chunks)
+    chunksAt index = map (chunkAt index) chunks
+    chunkAt index column =
+      case drop index column of
+        cell : _ -> cell
+        [] -> ""
+    renderRow cells =
+      pipe
+        ++ concat
+          [ " "
+              ++ renderCell context role alignment width cell
+              ++ " "
+              ++ pipe
+          | (alignment, width, cell) <- zip3 alignments widths cells
+          ]
+
+renderCell :: MarkdownContext -> CellRole -> Alignment -> Int -> String -> String
+renderCell context role alignment width raw =
+  replicate leftPadding ' '
+    ++ startStyle
+    ++ highlightInline context raw
+    ++ endStyle
+    ++ replicate rightPadding ' '
+  where
+    base = contextBase context
+    colours = contextColours context
+    missing = max 0 (width - displayWidth raw)
+    (leftPadding, rightPadding) =
+      case alignment of
+        AlignLeft -> (0, missing)
+        AlignRight -> (missing, 0)
+        AlignCenter -> (missing `div` 2, missing - missing `div` 2)
+    (startStyle, endStyle) =
+      case role of
+        HeaderCell ->
+          ( Ansi.styleCode (coloursBold colours)
+          , boldOff base
+          )
+        BodyCell -> ("", restoreForeground base)
+
+renderPipe :: MarkdownContext -> String
+renderPipe context =
+  Ansi.styleCode (coloursRule (contextColours context))
+    ++ "|"
+    ++ restoreForeground (contextBase context)
+
+renderSeparator :: MarkdownContext -> [Int] -> String
+renderSeparator context widths =
+  renderOutput base $
+    pipe
+      ++ concat
+        [ " "
+            ++ Ansi.styleCode (coloursRule colours)
+            ++ replicate width '-'
+            ++ restoreForeground base
+            ++ " "
+            ++ pipe
+        | width <- widths
+        ]
+  where
+    base = contextBase context
+    colours = contextColours context
+    pipe = renderPipe context
+
+wrapCells :: [Int] -> [String] -> [[String]]
+wrapCells widths cells =
+  zipWith wrapCell widths (map tableCellText cells)
+
+tableCellText :: String -> String
+tableCellText = map replaceTab . sanitize
+  where
+    replaceTab '\t' = ' '
+    replaceTab character = character
+
+tableWidths :: Int -> TableBuffer -> Maybe [Int]
+tableWidths width table
+  | columnCount <= 0 = Nothing
+  | width < overhead + minTableColumnWidth * columnCount = Nothing
+  | otherwise = Just (fitWidths (width - overhead) naturalWidths)
+  where
+    columnCount = length (tableAlignments table)
+    overhead = 4 + 3 * (columnCount - 1)
+    columns = transpose (tableHeaderCells table : tableRows table)
+    naturalWidths =
+      map
+        (max minTableColumnWidth . maximum . map (displayWidth . tableCellText))
+        columns
+
+minTableColumnWidth :: Int
+minTableColumnWidth = 3
+
+fitWidths :: Int -> [Int] -> [Int]
+fitWidths available widths =
+  if sum widths <= available
+    then widths
+    else shrink (sum widths) widths
+  where
+    shrink total current
+      | total <= available = current
+      | otherwise =
+          case maximum current of
+            widest
+              | widest > minTableColumnWidth ->
+                  case elemIndex widest current of
+                    Just index -> shrink (total - 1) (decrementAt index current)
+                    Nothing -> current
+              | otherwise -> current
+    decrementAt index values =
+      take index values
+        ++ (values !! index - 1) : drop (index + 1) values
+
+wrapCell :: Int -> String -> [String]
+wrapCell width text
+  | width <= 0 = [text]
+  | null text = [""]
+  | otherwise = go [] [] 0 text
+  where
+    go wrapped current used input =
+      case input of
+        [] -> reverse (reverse current : wrapped)
+        character : rest ->
+          let characterWidth = charDisplayWidth character
+           in if characterWidth > 0
+                && used + characterWidth > width
+                && not (null current)
+                then go (reverse current : wrapped) [] 0 input
+                else
+                  go
+                    wrapped
+                    (character : current)
+                    (used + characterWidth)
+                    rest
+
+displayWidth :: String -> Int
+displayWidth = sum . map charDisplayWidth
+
+charDisplayWidth :: Char -> Int
+charDisplayWidth character
+  | isZeroWidthCharacter character = 0
+  | isWideCharacter character = 2
+  | otherwise = 1
+
+isZeroWidthCharacter :: Char -> Bool
+isZeroWidthCharacter character =
+  generalCategory character `elem` combiningCategories
+    || any (inRange code) zeroWidthRanges
+  where
+    code = fromEnum character
+    combiningCategories =
+      [NonSpacingMark, EnclosingMark, SpacingCombiningMark, Format]
+
+zeroWidthRanges :: [(Int, Int)]
+zeroWidthRanges =
+  [ (0xFE00, 0xFE0F) -- variation selectors
+  , (0xE0100, 0xE01EF) -- variation selectors supplement
+  , (0x1F3FB, 0x1F3FF) -- emoji skin-tone modifiers
+  ]
+
+-- | East Asian wide and fullwidth ranges, plus emoji. Regional indicators are
+-- left narrow because a flag is two of them and should occupy two cells.
+isWideCharacter :: Char -> Bool
+isWideCharacter character =
+  any (inRange code) wideRanges
+    && not (inRange code (0x1F1E6, 0x1F1FF))
+  where
+    code = fromEnum character
+
+wideRanges :: [(Int, Int)]
+wideRanges =
+  [ (0x1100, 0x115F) -- Hangul Jamo
+  , (0x2329, 0x232A) -- angle brackets
+  , (0x2E80, 0xA4CF) -- CJK radicals through Yi
+  , (0xAC00, 0xD7A3) -- Hangul syllables
+  , (0xF900, 0xFAFF) -- CJK compatibility ideographs
+  , (0xFE10, 0xFE19) -- vertical forms
+  , (0xFE30, 0xFE6F) -- CJK compatibility forms
+  , (0xFF00, 0xFF60) -- fullwidth forms
+  , (0xFFE0, 0xFFE6) -- fullwidth signs
+  , (0x16FE0, 0x18AFF) -- Tangut and Khitan
+  , (0x1B000, 0x1B2FF) -- Kana supplement
+  , (0x1F000, 0x1FAFF) -- emoji and enclosed ideographs
+  , (0x20000, 0x3FFFD) -- CJK extensions
+  ]
+
+inRange :: Int -> (Int, Int) -> Bool
+inRange code (low, high) = code >= low && code <= high
+
+trim :: String -> String
+trim = dropWhile isSpace . dropWhileEnd isSpace
 
 fenceStart :: String -> Maybe (Fence, String)
 fenceStart line =

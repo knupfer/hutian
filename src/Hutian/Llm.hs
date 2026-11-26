@@ -47,7 +47,7 @@ import Hutian.Interrupt (InterruptFlag, interruptPending, isInterrupted)
 import Hutian.Llm.Presentation
   ( StreamPresenter
   , finishPresentation
-  , initialStreamPresenterIn
+  , initialStreamPresenterInWidth
   , presentStreamEvent
   )
 import Hutian.Llm.Request
@@ -74,6 +74,8 @@ data LlmOutput = LlmOutput
   , llmOutputErrorLine :: String -> IO ()
   , llmOutputContext :: TurnContext
   , llmOutputVerbosity :: Verbosity
+  -- | Terminal width used to lay out Markdown tables.
+  , llmOutputWidth :: Int
   -- | Structured recording is independent of what the terminal displays.
   , llmOutputTranscript :: Maybe Transcript
   }
@@ -246,7 +248,11 @@ handleStreamResponse output interruptFlag code reader
           reader
           BS.empty
           initialStreamState
-          (initialStreamPresenterIn (llmOutputVerbosity output) (llmOutputContext output))
+          ( initialStreamPresenterInWidth
+              (llmOutputWidth output)
+              (llmOutputVerbosity output)
+              (llmOutputContext output)
+          )
       let (_, finalOutput) = finishPresentation endPresenter
       emitText output finalOutput
       interrupted <- isInterrupted interruptFlag
