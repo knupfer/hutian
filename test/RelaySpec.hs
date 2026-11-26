@@ -13,7 +13,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (toLower)
 import Data.Either (fromRight)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (listToMaybe)
 import Data.Word (Word8)
@@ -35,12 +35,14 @@ import Hutian.Relay
   , loadRelayAuth
   , maxRelayKeyBytes
   , newRelayRuntime
+  , newRelayRuntimeWithManager
   , parseRelaySettings
   , redactKey
   , runRelay
   , trimKey
   )
 import Hutian.Relay.Protocol (decodeStatus, statusFrameLength)
+import Network.HTTP.Client (defaultManagerSettings, managerRawConnection, newManager)
 import Network.Socket
   ( Family (AF_INET, AF_UNIX)
   , SockAddr (SockAddrInet)
@@ -302,6 +304,36 @@ wireTests =
           assertInfix "data: [DONE]" response
           upstream <- awaitMVar "upstream did not receive the retried request" requests
           assertInfix "POST /v1/chat/completions HTTP/1.1" upstream
+    , testCase "relay retries once when the upstream refuses the connection" $
+        withTemporaryDirectory "hutian-relay-socket" $ \directory ->
+          withUpstream streamingResponse $ \port requests -> do
+            let socketPath = directory ++ "/llm.sock"
+                base = defaultManagerSettings
+            raw <- managerRawConnection base
+            attempts <- newIORef (0 :: Int)
+            let flaky address hostname portNumber = do
+                  attempt <- atomicModifyIORef' attempts (\count -> (count + 1, count))
+                  if attempt == 0
+                    then ioError (userError "connection refused")
+                    else raw address hostname portNumber
+            manager <- newManager base {managerRawConnection = pure flaky}
+            runtime <-
+              newRelayRuntimeWithManager
+                silentLogger
+                manager
+                ( RelaySettings
+                    socketPath
+                    ("http://127.0.0.1:" ++ show port ++ "/v1/chat/completions")
+                    defaultRelayMaxBody
+                    RelayAuthRequired
+                )
+                (RelayAuthBearer "s3cret-key")
+            (status, response) <- withRelaySession runtime (sendBody "{}")
+            status @?= 200
+            assertInfix "data: [DONE]" response
+            upstream <- awaitMVar "upstream did not receive the retried request" requests
+            assertInfix "POST /v1/chat/completions HTTP/1.1" upstream
+            readIORef attempts >>= (@?= 2)
     , testCase "relay treats a client disconnect as normal" $
         withUpstream largeStreamingResponse $ \port _requests -> do
           logs <- newIORef []

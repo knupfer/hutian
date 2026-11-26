@@ -54,6 +54,9 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Fixed
 
+- A model upstream that refuses a connection, such as a local server that is
+  still starting or restarting, is retried once like the early-close failures
+  instead of failing the turn with `ConnectionFailure`.
 - An MCP server that closes an idle session no longer makes every later tool
   call fail with `HTTP 404: Not Found: Session not found`. Hutian starts a new
   session and retries the call once, then reuses that session for later calls.

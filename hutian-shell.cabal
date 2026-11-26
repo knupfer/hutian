@@ -181,6 +181,7 @@ test-suite hutian-shell-test
     , containers
     , directory
     , filepath
+    , http-client
     , hutian-shell
     , network
     , QuickCheck

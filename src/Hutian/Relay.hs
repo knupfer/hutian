@@ -29,6 +29,7 @@ module Hutian.Relay
   , stderrLogger
   , RelayRuntime
   , newRelayRuntime
+  , newRelayRuntimeWithManager
   , loadRelayAuth
   , trimKey
   , redactKey
@@ -250,8 +251,20 @@ stderrLogger message = hPutStrLn stderr ("hutian-llm-relay: " ++ message)
 
 newRelayRuntime :: RelayLogger -> RelaySettings -> RelayAuth -> IO RelayRuntime
 newRelayRuntime logger settings auth = do
-  upstream <- parseRequest (relayUpstream settings)
   manager <- newManager tlsManagerSettings
+  newRelayRuntimeWithManager logger manager settings auth
+
+-- | Build a runtime around an existing HTTP manager. Exposed so tests can
+-- substitute a manager that fails the first connection attempt; production code
+-- should use 'newRelayRuntime'.
+newRelayRuntimeWithManager
+  :: RelayLogger
+  -> Manager
+  -> RelaySettings
+  -> RelayAuth
+  -> IO RelayRuntime
+newRelayRuntimeWithManager logger manager settings auth = do
+  upstream <- parseRequest (relayUpstream settings)
   pure
     RelayRuntime
       { runtimeListenPath = relayListenPath settings
@@ -352,8 +365,8 @@ relayRequest runtime body =
     authHeaders (RelayAuthBearer key) = [("Authorization", "Bearer " <> key)]
 
 -- | One upstream attempt's failure. HTTP failures can be retried when no
--- response headers reached the sandbox; socket failures cannot be classified
--- as safely, so they are reported as-is.
+-- response headers reached the sandbox; a raw socket failure cannot be
+-- classified as safely, so it is reported as-is.
 data ForwardFailure
   = ForwardHttp HttpException
   | ForwardIo IOException
@@ -399,15 +412,18 @@ forward runtime connection body = do
           , Handler (pure . Left . ForwardIo)
           ]
 
--- | A model server may close a fresh connection before its headers arrive, or
--- the manager may hand back a connection the server has already closed. One
--- retry covers both without risking a duplicate request after a response began.
+-- | A model server may refuse a connection while it is restarting, close a
+-- fresh connection before its headers arrive, or the manager may hand back a
+-- connection the server has already closed. One retry covers all of these
+-- without risking a duplicate request after a response began.
 upstreamAttempts :: Int
 upstreamAttempts = 2
 
 retryableFailure :: ForwardFailure -> Bool
 retryableFailure (ForwardHttp (HttpExceptionRequest _ content)) =
   case content of
+    -- The connection attempt itself failed, so no request bytes were sent.
+    ConnectionFailure _ -> True
     IncompleteHeaders -> True
     ConnectionClosed -> True
     NoResponseDataReceived -> True
