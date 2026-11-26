@@ -552,7 +552,7 @@ renderPipe :: MarkdownContext -> String
 renderPipe context =
   Ansi.styleCode (coloursRule (contextColours context))
     ++ "|"
-    ++ restoreForeground (contextBase context)
+    ++ endRuleStyle (contextBase context)
 
 renderSeparator :: MarkdownContext -> [Int] -> String
 renderSeparator context widths =
@@ -562,7 +562,7 @@ renderSeparator context widths =
         [ " "
             ++ Ansi.styleCode (coloursRule colours)
             ++ replicate width '-'
-            ++ restoreForeground base
+            ++ endRuleStyle base
             ++ " "
             ++ pipe
         | width <- widths
@@ -571,6 +571,12 @@ renderSeparator context widths =
     base = contextBase context
     colours = contextColours context
     pipe = renderPipe context
+
+-- | Leave a faint rule without leaving the faint intensity active for the
+-- cells that follow it.
+endRuleStyle :: String -> String
+endRuleStyle base =
+  Ansi.styleCode Ansi.normalIntensity ++ restoreForeground base
 
 wrapCells :: [Int] -> [String] -> [[String]]
 wrapCells widths cells =

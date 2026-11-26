@@ -4,6 +4,7 @@ module MarkdownSpec (tests) where
 
 import Data.Char (isControl)
 import Data.List (isInfixOf, isSuffixOf)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Hutian.Markdown
 import qualified Data.Text as Text
 import Test.QuickCheck
@@ -131,6 +132,15 @@ unitTests =
                 ++ "| Ada  |  36 |\n"
                 ++ "| Bob  |   7 |"
         stripAnsi (renderAll source) @?= expected
+    , testCase "table body text does not inherit the pipe's faint style" $ do
+        let rendered = renderAll "| A | B |\n| --- | --- |\n| body | x |\n"
+            bodyLine =
+              fromMaybe
+                ""
+                (listToMaybe [line | line <- lines rendered, "body" `isInfixOf` line])
+        assertBool
+          ("body line should reset faint: " ++ show bodyLine)
+          ("\ESC[22m" `isInfixOf` bodyLine)
     , testCase "table alignment markers pad each column" $ do
         let source = "| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n"
             expected =
