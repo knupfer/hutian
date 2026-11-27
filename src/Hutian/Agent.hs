@@ -239,12 +239,14 @@ toolRuntime env context =
 runSubagent
   :: RuntimeEnv
   -> TurnContext
+  -> Output
   -> SubagentConfig
   -> String
   -> IO (Either String String)
-runSubagent env context config =
+runSubagent env context output config =
   runAgent
     env
+    output
     context
     SubagentPromptPresentation
     (subagentName config)
@@ -256,14 +258,16 @@ runSubagent env context config =
 runResultHandler
   :: RuntimeEnv
   -> TurnContext
+  -> Output
   -> String
   -> String
   -> AgentConfig
   -> String
   -> IO (Either String String)
-runResultHandler env parent serverName localName =
+runResultHandler env parent output serverName localName =
   runAgent
     env
+    output
     parent
     (HandlerPromptPresentation displayedOutput)
     (mcpHandlerName serverName localName)
@@ -273,13 +277,14 @@ runResultHandler env parent serverName localName =
 
 runAgent
   :: RuntimeEnv
+  -> Output
   -> TurnContext
   -> PromptPresentation
   -> String
   -> AgentConfig
   -> String
   -> IO (Either String String)
-runAgent env parent presentation agentName agent prompt = do
+runAgent env output parent presentation agentName agent prompt = do
   tools <- discoverTools (agentTools agent)
   let childContext = subagentContext parent agentName
       subagentSettings =
@@ -288,9 +293,8 @@ runAgent env parent presentation agentName agent prompt = do
           , settingSystemPrompt = SystemPrompt (agentSystemPrompt agent)
           , settingTools = tools
           }
-      childEnv = env {envSettings = subagentSettings}
+      childEnv = env {envSettings = subagentSettings, envOutput = output}
       runtime = toolRuntime childEnv childContext
-      output = toolRuntimeOutput runtime
   when (settingVerbosity (envSettings env) == VerbosityHigh) $ do
     outputPresent
       output

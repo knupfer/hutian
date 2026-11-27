@@ -12,11 +12,18 @@ module Hutian.Mcp
   ) where
 
 import Control.Applicative ((<|>))
+import Control.Concurrent.MVar
+  ( MVar
+  , modifyMVar
+  , modifyMVar_
+  , newMVar
+  , readMVar
+  , withMVar
+  )
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -167,20 +174,25 @@ reportDuplicate report config tool =
         ++ " has the same API name as an earlier tool; only the first is advertised"
     )
 
--- | The latest session id for each server URL. A server may close an idle
--- session, so recovery replaces the stale id for every later call instead of
--- re-initializing on each tool call.
-newtype McpSessionCache = McpSessionCache (IORef (Map.Map String (Maybe McpSessionId)))
+-- | The latest session id for each server URL, plus one lock per URL. A server
+-- may close an idle session, so recovery replaces the stale id for every later
+-- call instead of re-initializing on each tool call. The per-server lock keeps
+-- concurrent parallel calls from using one session at the same time.
+data McpSessionCache = McpSessionCache
+  { cacheSessions :: MVar (Map.Map String (Maybe McpSessionId))
+  , cacheLocks :: MVar (Map.Map String (MVar ()))
+  }
 
 newMcpSessionCache :: IO McpSessionCache
-newMcpSessionCache = McpSessionCache <$> newIORef Map.empty
+newMcpSessionCache =
+  McpSessionCache <$> newMVar Map.empty <*> newMVar Map.empty
 
 sessionKey :: McpServer -> String
 sessionKey = mcpServerUrl . mcpServerConfig
 
 lookupMcpSession :: McpSessionCache -> McpServer -> IO (Maybe McpSessionId)
-lookupMcpSession (McpSessionCache cache) server = do
-  sessions <- readIORef cache
+lookupMcpSession cache server = do
+  sessions <- readMVar (cacheSessions cache)
   pure
     ( Map.findWithDefault
         (mcpServerSession server)
@@ -189,8 +201,21 @@ lookupMcpSession (McpSessionCache cache) server = do
     )
 
 storeMcpSession :: McpSessionCache -> McpServer -> Maybe McpSessionId -> IO ()
-storeMcpSession (McpSessionCache cache) server session =
-  modifyIORef' cache (Map.insert (sessionKey server) session)
+storeMcpSession cache server session =
+  modifyMVar_ (cacheSessions cache) (pure . Map.insert (sessionKey server) session)
+
+withServerLock :: McpSessionCache -> McpServer -> IO a -> IO a
+withServerLock cache server action = do
+  lock <-
+    modifyMVar (cacheLocks cache) $ \locks ->
+      case Map.lookup key locks of
+        Just existing -> pure (locks, existing)
+        Nothing -> do
+          created <- newMVar ()
+          pure (Map.insert key created locks, created)
+  withMVar lock (const action)
+  where
+    key = sessionKey server
 
 -- | Call one discovered MCP tool with a fresh, non-persistent session cache.
 -- Callers that make several tool calls should keep an 'McpSessionCache' and use
@@ -209,26 +234,27 @@ callMcpToolWithSessions
   -> McpTool
   -> Value
   -> IO (Either McpError String)
-callMcpToolWithSessions cache server tool arguments = do
-  manager <- newManager tlsManagerSettings
-  session <- lookupMcpSession cache server
-  first <- postMcp manager config session 1 request
-  case first of
-    Left failure
-      | Just _ <- session
-      , expiredSession failure -> do
-          refreshed <- initializeServer manager config
-          case refreshed of
-            Left _ -> pure (Left failure)
-            Right newSession -> do
-              storeMcpSession cache server newSession
-              retried <- postMcp manager config newSession 1 request
-              case retried of
-                Left retryFailure -> pure (Left retryFailure)
-                Right (session', value) ->
-                  finish (session' <|> newSession) value
-    Left failure -> pure (Left failure)
-    Right (session', value) -> finish (session' <|> session) value
+callMcpToolWithSessions cache server tool arguments =
+  withServerLock cache server $ do
+    manager <- newManager tlsManagerSettings
+    session <- lookupMcpSession cache server
+    first <- postMcp manager config session 1 request
+    case first of
+      Left failure
+        | Just _ <- session
+        , expiredSession failure -> do
+            refreshed <- initializeServer manager config
+            case refreshed of
+              Left _ -> pure (Left failure)
+              Right newSession -> do
+                storeMcpSession cache server newSession
+                retried <- postMcp manager config newSession 1 request
+                case retried of
+                  Left retryFailure -> pure (Left retryFailure)
+                  Right (session', value) ->
+                    finish (session' <|> newSession) value
+      Left failure -> pure (Left failure)
+      Right (session', value) -> finish (session' <|> session) value
   where
     config = mcpServerConfig server
     request = mcpCallToolRequest 1 (mcpToolName tool) arguments

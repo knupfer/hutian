@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Terminal-side execution of model tool calls. Planning is pure and lives in
 -- "Hutian.Tool"; this module only carries out the resulting plan.
@@ -9,14 +10,19 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (SomeException, displayException, throwIO, try)
+import Data.Aeson (Value)
+import Control.Monad (forM, when)
+import Data.List (intercalate)
 import Hutian.Console (consoleWriteErrorLine)
 import Hutian.Conversation
   ( Conversation
+  , ConversationEntry (..)
   , ToolCall (..)
   , abortedToolMessage
   , appendToolResult
   )
-import Control.Monad (when)
 import Hutian.Context (TurnContext (MainContext))
 import Hutian.Json (jsonText)
 import Hutian.Jobs
@@ -38,6 +44,7 @@ import Hutian.Output
   ( Output (..)
   , OutputEvent (..)
   , interactiveOutput
+  , silentOutput
   )
 import Hutian.Policy (ToolPolicy)
 import Hutian.Render
@@ -99,8 +106,10 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeMcpSessions :: McpSessionCache
   -- | Structured recording, independent of what the terminal displays.
   , toolRuntimeTranscript :: Maybe Transcript
-  , toolRuntimeSubagent :: SubagentConfig -> String -> IO (Either String String)
-  , toolRuntimeHandler :: String -> String -> HandlerConfig -> String -> IO (Either String String)
+  -- | The output sink is explicit so a parallel call can run a nested agent
+  -- without presenting its live output.
+  , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
+  , toolRuntimeHandler :: Output -> String -> String -> HandlerConfig -> String -> IO (Either String String)
   }
 
 -- | Run each requested call in order with a shell-only policy. This preserves
@@ -118,9 +127,9 @@ runToolCalls jobs workingDirectory policy conversation calls = do
       , toolRuntimeOutput = interactiveOutput
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = Nothing
-      , toolRuntimeSubagent = \_ _ ->
+      , toolRuntimeSubagent = \_ _ _ ->
           pure (Left "tool error: the model subagent tool is disabled")
-      , toolRuntimeHandler = \_ _ _ _ ->
+      , toolRuntimeHandler = \_ _ _ _ _ ->
           pure (Left "tool error: the model result handler is disabled")
       }
     conversation
@@ -174,7 +183,17 @@ runToolCall
   -> Conversation
   -> ToolCall
   -> IO (ToolRun, Conversation)
-runToolCall planner runtime conversation call = do
+runToolCall planner runtime conversation call =
+  runToolCallWithPlan planner runtime conversation call (planner call)
+
+runToolCallWithPlan
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> Conversation
+  -> ToolCall
+  -> ToolPlan
+  -> IO (ToolRun, Conversation)
+runToolCallWithPlan planner runtime conversation call plan = do
   recordTool runtime (TranscriptToolRequest context transcriptName call)
   case plan of
     PlanRefuse message -> refuse message
@@ -194,7 +213,6 @@ runToolCall planner runtime conversation call = do
         ToolDenied -> refuse (deniedMessage action)
         ToolAborted -> aborted
   where
-    plan = planner call
     transcriptName = planDisplayName plan call
     jobs = toolRuntimeJobs runtime
     workingDirectory = toolRuntimeWorkingDirectory runtime
@@ -238,7 +256,7 @@ runToolCall planner runtime conversation call = do
         Just config -> do
           result <-
             outputSubagentCursor output
-              (toolRuntimeHandler runtime serverName toolName config raw)
+              (toolRuntimeHandler runtime output serverName toolName config raw)
           case result of
             Left message -> finishError message
             Right answer ->
@@ -253,25 +271,18 @@ runToolCall planner runtime conversation call = do
         FetchUrl url ->
           present (PresentToolCommand context "webfetch" url)
         CallMcp server tool arguments ->
-          showMcpCall server tool arguments
+          presentMcpArguments
+            output
+            context
+            (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
+            arguments
         ListJobs -> present (PresentToolLabel context "jobs")
         ReadJobOutput {} -> present (PresentToolLabel context "job_output")
         KillJob {} -> present (PresentToolLabel context "job_kill")
         RunSubagent {} -> pure ()
+        Parallel {} -> present (PresentToolLabel context "parallel")
 
-    confirmAction action =
-      case action of
-        RunShell _ command ->
-          outputConfirmToolCommand output context (toolCallName call) command
-        FetchUrl url ->
-          outputConfirmToolCommand output context "webfetch" url
-        CallMcp server tool arguments -> do
-          showMcpCall server tool arguments
-          outputConfirmApproval output
-        KillJob {} -> do
-          present (PresentToolLabel context "job_kill")
-          outputConfirmApproval output
-        _ -> pure ToolApproved
+    confirmAction = confirmActionFor output context call
 
     deniedMessage action =
       case action of
@@ -290,6 +301,16 @@ runToolCall planner runtime conversation call = do
         FetchUrl url -> runWebfetchTool url
         RunSubagent agent prompt -> runSubagentTool agent prompt
         CallMcp server tool arguments -> runMcpTool server tool arguments
+        Parallel calls -> runParallelAction calls
+
+    runParallelAction calls = do
+      (status, text) <- runParallelTool planner runtime calls
+      case status of
+        ToolsAborted -> aborted
+        ToolsCompleted -> do
+          present (PresentResultLabel context "parallel" ToolOutput)
+          when showOutputBody (present (PresentTextBlock text))
+          finishRaw text
 
     runPlanned mode command =
       case mode of
@@ -350,7 +371,7 @@ runToolCall planner runtime conversation call = do
           finishRaw text
 
     runSubagentTool agent prompt = do
-      result <- outputSubagentCursor output (toolRuntimeSubagent runtime agent prompt)
+      result <- outputSubagentCursor output (toolRuntimeSubagent runtime output agent prompt)
       finish result
 
     runMcpTool server tool arguments = do
@@ -376,13 +397,148 @@ runToolCall planner runtime conversation call = do
             Just _ -> pure ()
           finishResult handlerConfig serverName localName formatted
 
-    showMcpCall server tool arguments =
-      present
-        ( PresentToolArguments
-            context
-            (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
-            (jsonText arguments)
-        )
+-- | Show an MCP call's arguments before it runs or before it is approved.
+presentMcpArguments :: Output -> TurnContext -> String -> Value -> IO ()
+presentMcpArguments output context displayName arguments =
+  outputPresent
+    output
+    (PresentToolArguments context displayName (jsonText arguments))
+
+-- | Ask for one action's approval. The normal executor and the parallel
+-- executor share this, so a batched call is approved exactly like a direct one.
+confirmActionFor :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ToolApproval
+confirmActionFor output context call action =
+  case action of
+    RunShell _ command ->
+      outputConfirmToolCommand output context (toolCallName call) command
+    FetchUrl url ->
+      outputConfirmToolCommand output context "webfetch" url
+    CallMcp server tool arguments -> do
+      presentMcpArguments
+        output
+        context
+        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
+        arguments
+      outputConfirmApproval output
+    KillJob {} -> do
+      outputPresent output (PresentToolLabel context "job_kill")
+      outputConfirmApproval output
+    _ -> pure ToolApproved
+
+-- | One planned call in a parallel batch and the decision collected for it.
+data ParallelItem = ParallelItem
+  { parallelItemCall :: ToolCall
+  , parallelItemPlan :: ToolPlan
+  , parallelItemDecision :: Maybe ToolApproval
+  }
+
+-- | Run a parallel batch. Approvals are collected before any call starts, so
+-- prompts cannot race. A refused or denied call becomes an error entry in its
+-- own slot; an aborted approval aborts the whole batch.
+runParallelTool
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> [ToolCall]
+  -> IO (ToolRun, String)
+runParallelTool planner runtime calls = do
+  let output = toolRuntimeOutput runtime
+      context = toolRuntimeContext runtime
+  items <-
+    forM calls $ \inner -> do
+      let plan = planner inner
+      decision <-
+        case plan of
+          PlanExecute AskUser action ->
+            Just <$> confirmActionFor output context inner action
+          _ -> pure Nothing
+      pure
+        ParallelItem
+          { parallelItemCall = inner
+          , parallelItemPlan = plan
+          , parallelItemDecision = decision
+          }
+  if any ((== Just ToolAborted) . parallelItemDecision) items
+    then pure (ToolsAborted, "")
+    else do
+      results <-
+        mapConcurrentlyOrdered
+          (map (runParallelCall planner runtime) items)
+      pure (ToolsCompleted, parallelResultText results)
+
+-- | Run one inner call with its already-collected approval decision. Live
+-- presentation is suppressed; the outer call prints the ordered results after
+-- every nested call has finished.
+runParallelCall
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> ParallelItem
+  -> IO (String, String)
+runParallelCall planner runtime item = do
+  let inner = parallelItemCall item
+      plan = parallelItemPlan item
+      innerRuntime =
+        runtime
+          { toolRuntimeOutput = approvalOutput (parallelItemDecision item)
+          }
+      displayName = planDisplayName plan inner
+  outcome <-
+    try
+      ( do
+          (_, conversation) <-
+            runToolCallWithPlan
+              planner
+              innerRuntime
+              []
+              inner
+              plan
+          pure (parallelCallText inner conversation)
+      )
+      :: IO (Either SomeException String)
+  pure
+    ( displayName
+    , either
+        (\exception -> "tool error: " ++ displayException exception)
+        id
+        outcome
+    )
+  where
+    approvalOutput (Just approval) =
+      silentOutput
+        { outputConfirmToolCommand = \_ _ _ -> pure approval
+        , outputConfirmApproval = pure approval
+        }
+    approvalOutput Nothing = silentOutput
+
+parallelCallText :: ToolCall -> Conversation -> String
+parallelCallText call conversation =
+  case [text | ToolResultEntry callId text <- conversation, callId == toolCallId call] of
+    text : _ -> text
+    [] -> "tool error: parallel call produced no result"
+
+parallelResultText :: [(String, String)] -> String
+parallelResultText = intercalate "\n" . zipWith one [1 :: Int ..]
+  where
+    one index (name, text) =
+      "[" ++ show index ++ "] " ++ name ++ "\n" ++ withNewline text
+    withNewline text
+      | null text = "(no output)\n"
+      | last text == '\n' = text
+      | otherwise = text ++ "\n"
+
+-- | Run every action and return its result in the original order. All threads
+-- are joined before an exception is rethrown, so one failed call cannot leave
+-- the others running unobserved.
+mapConcurrentlyOrdered :: forall a. [IO a] -> IO [a]
+mapConcurrentlyOrdered actions = do
+  slots <-
+    forM actions $ \action -> do
+      slot <- newEmptyMVar
+      _ <- forkIO $ do
+        outcome <- try action :: IO (Either SomeException a)
+        putMVar slot outcome
+      pure slot
+  outcomes <- mapM takeMVar slots
+  mapM (either throwIO pure) outcomes
 
 -- | Run a command the model is already allowed to execute and display it.
 executeShellTool

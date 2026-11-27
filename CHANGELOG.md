@@ -24,6 +24,11 @@ All notable changes to Hutian are documented here. The format follows
   given, Hutian runs one quiet turn: the positional arguments are the first user
   message (or stdin is read to EOF), `"ask"` tools are denied, and only the main
   agent's final answer is printed to stdout.
+- A `parallel` tool that runs independent shell, subagent, and MCP calls
+  concurrently and returns their outputs in the order requested. Approval
+  questions are collected before the batch starts, and subagents inside a batch
+  deny tools configured as `"ask"`. It blocks until every call finishes, so
+  background jobs remain the way to detach long-running work.
 - Opt-in session transcripts with the mandatory `output.transcript` option.
   Each session gets a fresh `$XDG_STATE_HOME/hutian/transcripts/<timestamp>/`
   directory, reserved atomically so existing transcripts are never overwritten.

@@ -484,7 +484,7 @@ unitTests =
             case KeyMap.lookup "tools" body of
               Just (Array tools) ->
                 map toolName (Vector.toList tools)
-                  @?= ["shell", "shell_background", "jobs", "job_output", "job_kill"]
+                  @?= ["shell", "shell_background", "jobs", "job_output", "job_kill", "parallel"]
               other -> assertFailure ("missing tools: " ++ show other)
           other -> assertFailure ("unexpected request body: " ++ show other)
     , testCase "chat request body advertises the shell tool in ask mode" $

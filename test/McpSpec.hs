@@ -3,9 +3,9 @@
 
 module McpSpec (tests) where
 
-import Control.Concurrent (forkIO)
-import Control.Exception (SomeException, bracket, catch)
-import Data.Aeson (object, (.=))
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception (SomeException, bracket, catch, finally)
+import Data.Aeson (Value, object, (.=))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -22,13 +22,14 @@ import Hutian.Conversation
   , emptyConversation
   )
 import Hutian.Jobs.Runtime (withJobRuntime)
+import Hutian.Json (jsonText)
 import Hutian.Mcp
   ( callMcpTool
   , callMcpToolWithSessions
   , discoverMcpServers
   , newMcpSessionCache
   )
-import Hutian.Output (interactiveOutput)
+import Hutian.Output (interactiveOutput, silentOutput)
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -220,9 +221,9 @@ tests =
                         , toolRuntimeOutput = interactiveOutput
                         , toolRuntimeMcpSessions = mcpSessions
                         , toolRuntimeTranscript = Nothing
-                        , toolRuntimeSubagent = \_ _ -> pure (Left "not configured")
+                        , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
                         , toolRuntimeHandler =
-                            \_ _ _ raw -> do
+                            \_ _ _ _ raw -> do
                               writeIORef received (Just raw)
                               pure (Right "handled\n")
                         }
@@ -263,6 +264,72 @@ tests =
             [server]
         discovered @?= [McpServer server [] Nothing]
         readIORef logs >>= (@?= [])
+    , testCase "parallel MCP calls to one server are serialized" $
+        withConcurrentMcpUpstream $ \port _ maxActive -> do
+          let server =
+                McpServerConfig
+                  { mcpServerName = "demo"
+                  , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                  , mcpServerPolicy = ToolAllow
+                  , mcpHandlers = HandlerConfigs Map.empty
+                  }
+          discovered <- discoverMcpServers (\_ -> pure ()) [server]
+          case discovered of
+            [_] -> do
+              writeIORef maxActive 0
+              withTemporaryDirectory "hutian-mcp-parallel" $ \directory ->
+                withJobRuntime directory directory $ \jobs -> do
+                  mcpSessions <- newMcpSessionCache
+                  let runtime =
+                        ToolRuntime
+                          { toolRuntimeJobs = jobs
+                          , toolRuntimeWorkingDirectory = directory
+                          , toolRuntimeContext = MainContext
+                          , toolRuntimeVerbosity = VerbosityHigh
+                          , toolRuntimeOutput = silentOutput
+                          , toolRuntimeMcpSessions = mcpSessions
+                          , toolRuntimeTranscript = Nothing
+                          , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
+                          , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
+                          }
+                      catalog =
+                        withMcpServers
+                          discovered
+                          (toolCatalog (defaultToolConfig {toolMcp = [server]}))
+                      call =
+                        ToolCall
+                          "call-1"
+                          "parallel"
+                          ( jsonText
+                              ( object
+                                  [ "calls"
+                                      .= [ mcpSearchCall "one"
+                                         , mcpSearchCall "two"
+                                         ]
+                                  ]
+                              )
+                          )
+                  (_, conversation) <-
+                    runToolCallsWith runtime catalog emptyConversation [call]
+                  case reverse conversation of
+                    ToolResultEntry _ output : _ ->
+                      assertBool
+                        "both results are returned in order"
+                        ( ( "[1] mcp.demo.search\nFound results\n\n"
+                              ++ "[2] mcp.demo.search\nFound results\n"
+                          )
+                            `isInfixOf` output
+                        )
+                    _ -> assertFailure "parallel MCP test did not record a result"
+            _ -> assertFailure "parallel MCP discovery did not return one server"
+          readIORef maxActive >>= (@?= 1)
+    ]
+
+mcpSearchCall :: String -> Value
+mcpSearchCall query =
+  object
+    [ "tool" .= ("mcp__demo__search" :: String)
+    , "arguments" .= object ["query" .= query]
     ]
 
 -- * Fake MCP server
@@ -299,6 +366,57 @@ withExpiringMcpUpstream action =
       _ <- forkIO $ serveMany listener requests (responseForExpiring state) 16
       pure (port, requests, listener)
     stop (_, _, listener) = close listener `catch` \(_ :: SomeException) -> pure ()
+
+-- | An MCP server that handles each connection in its own thread and tracks
+-- the maximum number of requests handled at once.
+withConcurrentMcpUpstream :: (Int -> IORef [ByteString] -> IORef Int -> IO a) -> IO a
+withConcurrentMcpUpstream action =
+  bracket start stop $ \(port, requests, maxActive, _) ->
+    action port requests maxActive
+  where
+    start = do
+      listener <- socket AF_INET Stream defaultProtocol
+      setSocketOption listener ReuseAddr 1
+      bind listener (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+      listen listener 16
+      port <- fromIntegral <$> socketPort listener
+      requests <- newIORef []
+      active <- newIORef 0
+      maxActive <- newIORef 0
+      _ <- forkIO $ serveManyConcurrent listener requests active maxActive
+      pure (port, requests, maxActive, listener)
+    stop (_, _, _, listener) = close listener `catch` \(_ :: SomeException) -> pure ()
+
+serveManyConcurrent :: Socket -> IORef [ByteString] -> IORef Int -> IORef Int -> IO ()
+serveManyConcurrent listener requests active maxActive = go
+  where
+    go =
+      ( do
+          (connection, _) <- accept listener
+          _ <- forkIO $ handleConnection connection
+          go
+      )
+        `catch` \(_ :: SomeException) -> pure ()
+    handleConnection connection =
+      ( do
+          request <- readHttpRequest connection
+          modifyIORef' requests (request :)
+          response <- respond request
+          sendAll connection response
+      )
+        `finally` (close connection `catch` \(_ :: SomeException) -> pure ())
+    respond request
+      | "tools/call" `BS.isInfixOf` request =
+          withActive active maxActive (threadDelay 50000 >> pure (responseFor request))
+      | otherwise = pure (responseFor request)
+
+withActive :: IORef Int -> IORef Int -> IO a -> IO a
+withActive active maxActive action = do
+  current <-
+    atomicModifyIORef' active $ \count ->
+      let next = count + 1 in (next, next)
+  modifyIORef' maxActive (max current)
+  action `finally` modifyIORef' active (subtract 1)
 
 serveMany :: Socket -> IORef [ByteString] -> (ByteString -> IO ByteString) -> Int -> IO ()
 serveMany listener requests respond = go

@@ -86,6 +86,11 @@ building.
 - `shell`: `shell`, `shell_background`, `jobs`, `job_output`, and `job_kill`. In
   `"ask"` mode, listing jobs and reading logs are free; starting and stopping
   jobs need approval.
+- `parallel`: runs independent `shell`, `subagent`, and MCP calls concurrently
+  and returns their outputs in the order requested. It blocks until every call
+  finishes; use `shell_background` for detached processes. Approval questions
+  are collected before the batch starts, and subagents in a batch deny tools
+  configured as `"ask"`.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
 - `subagent`: selector names mapped to subagents, each with a `model`, a
   `description`, a `systemPrompt`, and its own `tools`. The main model calls one

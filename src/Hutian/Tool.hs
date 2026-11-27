@@ -31,6 +31,7 @@ import Data.Maybe (listToMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Hutian.Conversation (ToolCall (..))
+import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( JobId
   , LineCount
@@ -78,6 +79,7 @@ data BuiltinTool
   | BuiltinJobKill
   | BuiltinWebfetch
   | BuiltinSubagent
+  | BuiltinParallel
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | A resolved tool name. An MCP tool carries the server that advertised it,
@@ -96,6 +98,9 @@ data ToolAction
   | FetchUrl String
   | RunSubagent SubagentConfig String
   | CallMcp McpServer McpTool Value
+  | -- | Run independent tool calls concurrently and return their outputs in
+    -- the order they were requested.
+    Parallel [ToolCall]
   deriving stock (Eq, Show)
 
 -- | Whether the action runs immediately or needs the user's approval.
@@ -132,6 +137,7 @@ toolDefinitionsFor catalog =
     ++ webfetchTools
     ++ subagentDefinitions
     ++ mcpTools
+    ++ parallelTools
   where
     shellTools
       | toolPolicyAdvertised (catalogShell catalog) =
@@ -158,6 +164,23 @@ toolDefinitionsFor catalog =
           | tool <- mcpServerTools server
           ]
       | otherwise = []
+    parallelTools
+      | parallelAdvertised catalog = [parallelTool]
+      | otherwise = []
+
+-- | Whether the model can do useful work through the parallel tool. It only
+-- wraps shell, subagent, and MCP calls, so it is hidden when none of those
+-- groups is available.
+parallelAdvertised :: ToolCatalog -> Bool
+parallelAdvertised catalog =
+  toolPolicyAdvertised (catalogShell catalog)
+    || not (null (catalogSubagents catalog))
+    || any (toolPolicyAdvertised . mcpServerPolicyOf) (catalogMcp catalog)
+
+-- | The largest number of calls one parallel request may contain. The executor
+-- starts them all at once, so this also bounds the number of threads.
+maxParallelCalls :: Int
+maxParallelCalls = 8
 
 -- | Append the result handler's description to a tool definition. The extra
 -- line tells the main model that the raw result is processed before it sees it.
@@ -308,6 +331,52 @@ subagentCatalogue = intercalate "\n" . map entry
   where
     entry agent = "- " ++ subagentName agent ++ ": " ++ agentDescription (subagentAgent agent)
 
+parallelTool :: Value
+parallelTool =
+  functionTool
+    "parallel"
+    ( "Run independent shell commands, configured subagents, and MCP tools "
+        ++ "concurrently and wait until every call finishes. Results are returned "
+        ++ "in the order the calls were given. Each call is an object with "
+        ++ "\"tool\" and \"arguments\" (for example {\"tool\":\"shell\","
+        ++ "\"arguments\":{\"command\":\"cargo test\"}} or {\"tool\":\"subagent\","
+        ++ "\"arguments\":{\"name\":\"reviewer\",\"prompt\":\"...\"}}). "
+        ++ "Only batch calls that do not depend on each other; shell commands "
+        ++ "share the workspace and may conflict. Subagents run without approval "
+        ++ "prompts, so tools configured as ask are denied inside them."
+    )
+    ( object
+        [ "type" .= ("object" :: String)
+        , "properties" .=
+            object
+              [ "calls"
+                  .= object
+                    [ "type" .= ("array" :: String)
+                    , "description" .= ("The independent calls to run concurrently." :: String)
+                    , "minItems" .= (1 :: Int)
+                    , "maxItems" .= maxParallelCalls
+                    , "items"
+                        .= object
+                          [ "type" .= ("object" :: String)
+                          , "properties" .=
+                              object
+                                [ "tool"
+                                    .= stringProperty
+                                      "shell, subagent, or a namespaced MCP tool name."
+                                , "arguments"
+                                    .= object
+                                      [ "type" .= ("object" :: String)
+                                      , "description" .= ("The tool arguments." :: String)
+                                      ]
+                                ]
+                          , "required" .= ["tool" :: String, "arguments" :: String]
+                          ]
+                    ]
+              ]
+        , "required" .= ["calls" :: String]
+        ]
+    )
+
 enumProperty :: String -> [String] -> Value
 enumProperty description values =
   object
@@ -380,6 +449,7 @@ builtinToolName BuiltinJobOutput = "job_output"
 builtinToolName BuiltinJobKill = "job_kill"
 builtinToolName BuiltinWebfetch = "webfetch"
 builtinToolName BuiltinSubagent = "subagent"
+builtinToolName BuiltinParallel = "parallel"
 
 -- | Resolve the policy for a tool. 'Nothing' means the tool is not configured
 -- and must be refused before its arguments are inspected.
@@ -390,6 +460,9 @@ policyFor catalog (BuiltinRef tool) =
     BuiltinSubagent
       | null (catalogSubagents catalog) -> Nothing
       | otherwise -> Just ToolAllow
+    BuiltinParallel
+      | parallelAdvertised catalog -> Just ToolAllow
+      | otherwise -> Just ToolDeny
     _ -> Just (catalogShell catalog)
 policyFor _ (McpRef server _) = Just (mcpServerPolicyOf server)
 
@@ -398,6 +471,7 @@ disabledText (BuiltinRef tool) =
   case tool of
     BuiltinWebfetch -> "the model webfetch tool is disabled"
     BuiltinSubagent -> "the model subagent tool is disabled"
+    BuiltinParallel -> "the model parallel tool is disabled"
     _ -> "the model shell tools are disabled"
 disabledText (McpRef server _) =
   "the MCP server " ++ mcpServerNameOf server ++ " is disabled"
@@ -436,6 +510,7 @@ approvalFor ToolAsk action =
     ListJobs -> RunNow
     ReadJobOutput {} -> RunNow
     RunSubagent {} -> RunNow
+    Parallel {} -> RunNow
 approvalFor _ _ = RunNow
 
 decodeToolAction :: ToolCatalog -> ToolRef -> ToolCall -> Either String ToolAction
@@ -461,7 +536,61 @@ decodeToolAction catalog ref call =
               case filter ((== name) . subagentName) (catalogSubagents catalog) of
                 agent : _ -> Right (RunSubagent agent prompt)
                 [] -> Left ("unknown subagent: " ++ name)
+        BuiltinParallel -> do
+          arguments <- argumentsObject call
+          Parallel <$> parallelCallsFrom catalog call arguments
     McpRef server tool -> CallMcp server tool <$> mcpArguments call
+
+-- | Decode the calls of a parallel request. The outer tool only accepts the
+-- three call kinds it advertises; policies and arguments are checked again by
+-- the normal planner inside the executor, so every inner call gets the same
+-- treatment as a direct top-level call.
+parallelCallsFrom :: ToolCatalog -> ToolCall -> KeyMap Value -> Either String [ToolCall]
+parallelCallsFrom catalog outer arguments =
+  case KeyMap.lookup "calls" arguments of
+    Nothing -> Left "missing array argument: calls"
+    Just value ->
+      case (Aeson.fromJSON value :: Result [Value]) of
+        Error _ -> Left "calls must be an array"
+        Success [] -> Left "parallel needs at least one call"
+        Success values
+          | length values > maxParallelCalls ->
+              Left
+                ( "parallel supports at most "
+                    ++ show maxParallelCalls
+                    ++ " calls"
+                )
+          | otherwise ->
+              traverse
+                (uncurry (parallelCallFrom catalog outer))
+                (zip [1 :: Int ..] values)
+
+parallelCallFrom :: ToolCatalog -> ToolCall -> Int -> Value -> Either String ToolCall
+parallelCallFrom catalog outer index value =
+  case value of
+    Object fields -> do
+      name <-
+        case KeyMap.lookup "tool" fields of
+          Just (String tool) -> Right (Text.unpack tool)
+          _ -> Left "each parallel call needs a string tool"
+      arguments <-
+        case KeyMap.lookup "arguments" fields of
+          Nothing -> Right (object [])
+          Just Null -> Right (object [])
+          Just argumentValue@(Object _) -> Right argumentValue
+          Just _ -> Left "parallel call arguments must be a JSON object"
+      case resolveTool catalog name of
+        Just (BuiltinRef BuiltinShell) -> pure ()
+        Just (BuiltinRef BuiltinSubagent) -> pure ()
+        Just (McpRef _ _) -> pure ()
+        _ -> Left ("parallel cannot run tool: " ++ name)
+      pure
+        ( ToolCall
+            (toolCallId outer ++ "." ++ show index)
+            name
+            (jsonText arguments)
+        )
+    _ -> Left "each parallel call must be a JSON object"
 
 nonEmptyShellCommand :: ToolCall -> Either String String
 nonEmptyShellCommand call = do
