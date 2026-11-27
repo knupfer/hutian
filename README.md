@@ -146,8 +146,12 @@ get a numeric suffix instead of overwriting each other. The JSON Lines file is
 canonical and contains `conversation.snapshot` events after each completed turn.
 The Markdown file gives every prompt and block label a level-one heading and
 demotes top-level ATX headings inside those blocks by one so they cannot collide
-with the labels. It does not wrap content in synthetic code fences. Transcripts
-are copied out of the sandbox when it exits, including after Ctrl+C.
+with the labels. It does not wrap content in synthetic code fences. The
+launcher creates `transcript.jsonl` and `transcript.md` up front and mounts
+those two files into the sandbox, so the shell appends in place as the session
+runs. No transcript directory is exposed to the sandbox, and the files remain
+after Ctrl+C. Because they are written from inside the sandbox, treat them as a
+session log rather than a tamper-evident audit trail.
 
 `output.verbosity` and the approval prompt apply to the interactive shell only.
 

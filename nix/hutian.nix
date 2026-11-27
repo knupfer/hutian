@@ -145,8 +145,10 @@ let
     mkdir -p "$out/run/hutian"
     # Mountpoint for the short-lived model and system-prompt files.
     mkdir -p "$out/run/hutian-config"
-    # Mountpoint for the session transcript, when one was requested.
+    # File mountpoints for the session transcript, when one was requested.
     mkdir -p "$out/run/hutian-transcript"
+    touch "$out/run/hutian-transcript/transcript.jsonl" \
+      "$out/run/hutian-transcript/transcript.md"
 
     # gVisor recursively binds the rootfs into the sandbox, so the launcher can
     # bind each closure path under its mountpoint instead of passing one gVisor
@@ -245,37 +247,12 @@ let
       relay_pid=""
       relay_dir=""
       config_dir=""
-      transcript_dir=""
-
-      # Copy the staged transcript to its host target. This runs from cleanup so
-      # a normal exit, a failed turn, and Ctrl+C all keep the transcript.
-      # shellcheck disable=SC2329
-      copy_transcript() {
-        if [ -n "''${transcript_dir:-}" ] && [ -n "''${transcript_host:-}" ]; then
-          local target_dir
-          target_dir=$(dirname "$transcript_host")
-          if ! mkdir -p "$target_dir"; then
-            echo "hutian: could not create transcript directory: $target_dir" >&2
-            return
-          fi
-          for file in "$transcript_dir"/*; do
-            [ -f "$file" ] || continue
-            if ! install -m 600 "$file" "$target_dir/$(basename "$file")"; then
-              echo "hutian: could not copy transcript file: $file" >&2
-            fi
-          done
-        fi
-      }
 
       # shellcheck disable=SC2329
       cleanup() {
         if [ -n "''${relay_pid:-}" ]; then
           kill "$relay_pid" 2>/dev/null || true
           wait "$relay_pid" 2>/dev/null || true
-        fi
-        copy_transcript
-        if [ -n "''${transcript_dir:-}" ]; then
-          rm -rf "$transcript_dir"
         fi
         if [ -n "''${relay_dir:-}" ]; then
           rm -rf "$relay_dir"
@@ -353,12 +330,16 @@ let
       install -m 600 ${configTools} "$config_dir/tools"
       config_volumes=(-volume "$config_dir:/run/hutian-config")
 
-      # Stage the transcript in a writable private directory. The shell writes
-      # there, and cleanup copies the files to the host path. This keeps
-      # /source usable even when sandbox.writable is false.
+      # Mount the two reserved transcript files directly. The shell appends to
+      # them as the session runs, so there is nothing to copy on exit. Mounting
+      # the files instead of their directory keeps the rest of the state
+      # directory out of the sandbox. The files themselves are still writable
+      # by the sandbox.
       if [ -n "$transcript_host" ]; then
-        transcript_dir=$(private_dir hutian-transcript)
-        transcript_volumes=(-volume "$transcript_dir:/run/hutian-transcript")
+        transcript_volumes=(
+          -volume "''${transcript_host}.jsonl:/run/hutian-transcript/transcript.jsonl"
+          -volume "''${transcript_host}.md:/run/hutian-transcript/transcript.md"
+        )
         transcript_args=(--transcript /run/hutian-transcript/transcript)
       fi
 

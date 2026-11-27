@@ -806,9 +806,14 @@
           transcript-configuration = check "transcript-configuration" [
             (contains "hutian-transcript-dir" probeLauncher)
             (contains "transcript_host=" probeLauncher)
-            (contains "copy_transcript" probeLauncher)
-            (contains "/run/hutian-transcript" probeLauncher)
-            (contains "install -m 600" probeLauncher)
+            (contains "transcript_host}.jsonl:/run/hutian-transcript/transcript.jsonl" probeLauncher)
+            (contains "transcript_host}.md:/run/hutian-transcript/transcript.md" probeLauncher)
+            (contains "--transcript /run/hutian-transcript/transcript" probeLauncher)
+            (omits "the launcher must mount transcript files instead of staging a directory"
+              "private_dir hutian-transcript"
+              probeLauncher
+            )
+            (omits "the launcher must not copy transcripts after the session" "copy_transcript" probeLauncher)
           ];
 
           transcript-directory = pkgs.runCommand "hutian-transcript-directory-check" { } ''
@@ -824,10 +829,17 @@
               "$state"/hutian/transcripts/*/transcript) ;;
               *) echo "unexpected transcript path: $first" >&2; exit 1 ;;
             esac
+            directory=$(${coreutils}/bin/dirname "$first")
+            test -d "$directory"
+            test "$(${coreutils}/bin/stat -c %a "$directory")" = 700
+            test -f "$first.jsonl"
+            test -f "$first.md"
+            test "$(${coreutils}/bin/stat -c %a "$first.jsonl")" = 600
+            test "$(${coreutils}/bin/stat -c %a "$first.md")" = 600
             test "$first" != "$second"
-            ${coreutils}/bin/touch "$first"
+            printf x >> "$first.jsonl"
             third=$(${transcriptDirectory}/bin/hutian-transcript-dir)
-            test -f "$first"
+            test -f "$first.jsonl"
             test "$first" != "$third"
 
             unset XDG_STATE_HOME
@@ -837,6 +849,8 @@
               "$home"/.local/state/hutian/transcripts/*/transcript) ;;
               *) echo "unexpected fallback transcript path: $fallback" >&2; exit 1 ;;
             esac
+            test -f "$fallback.jsonl"
+            test -f "$fallback.md"
             ${coreutils}/bin/touch $out
           '';
 

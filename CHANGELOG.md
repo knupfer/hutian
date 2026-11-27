@@ -27,9 +27,11 @@ All notable changes to Hutian are documented here. The format follows
 - Opt-in session transcripts with the mandatory `output.transcript` option.
   Each session gets a fresh `$XDG_STATE_HOME/hutian/transcripts/<timestamp>/`
   directory, reserved atomically so existing transcripts are never overwritten.
-  The launcher stages the files in a writable private directory and copies them
-  out on exit, so it works even when `/source` is read-only and never writes
-  transcripts into the project. A JSON Lines file records prompts, reasoning,
+  The launcher creates the two files and mounts them directly, so the shell
+  appends in place as the session runs, it works even when `/source` is
+  read-only, and no transcript directory is exposed to the sandbox. The files
+  are written from inside the sandbox and are not a tamper-evident audit trail.
+  A JSON Lines file records prompts, reasoning,
   assistant text, tool requests, approvals, results, subagent prompts, and
   diagnostics, plus `conversation.snapshot` events after each completed turn
   that preserve the exact conversation for a later session. A Markdown sibling
