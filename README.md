@@ -86,15 +86,17 @@ building.
 - `shell`: `shell`, `shell_background`, `jobs`, `job_output`, and `job_kill`. In
   `"ask"` mode, listing jobs and reading logs are free; starting and stopping
   jobs need approval.
-- `parallel`: runs independent `shell`, `subagent`, and MCP calls concurrently
-  and returns their outputs in the order requested. It blocks until every call
-  finishes; use `shell_background` for detached processes. Approval questions
-  are collected before the batch starts, and subagents in a batch deny tools
-  configured as `"ask"`.
+- `parallel`: runs independent tool calls in parallel and returns their outputs
+  in the order requested. It blocks until every call finishes; use
+  `shell_background` for detached processes. Approval questions are collected
+  before the batch starts, and subagents in a batch deny tools configured as
+  `"ask"`.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
-- `subagent`: selector names mapped to subagents, each with a `model`, a
-  `description`, a `systemPrompt`, and its own `tools`. The main model calls one
-  by selector; subagents run serially and return only their final answer.
+- `subagent`: names mapped to subagents, each with a `model`, a `description`, a
+  `systemPrompt`, and its own `tools`. Each is advertised as its own tool named
+  after its configured name with only a `prompt` argument; its description is
+  the configured one, and it returns only its final answer. Names share the
+  tool namespace, so they must not collide with built-in or MCP tool names.
 - `mcp`: names mapped to MCP servers. Hutian discovers each server's tools and
   advertises them as `mcp__<server>__<tool>` (prompts show
   `mcp.<server>.<tool>`). Each server has a `url`, a `policy`, and a `handlers`

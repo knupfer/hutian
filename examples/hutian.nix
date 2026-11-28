@@ -48,10 +48,10 @@
     # - `shell` controls the `shell`, `shell_background`, `jobs`, `job_output`,
     #   and `job_kill` tools.
     # - `webfetch` controls direct http/https fetches.
-    # - `subagent` maps selector names to subagents. The main agent sees each
-    #   name and description in the tool schema. Each subagent runs serially
-    #   with its own upstream model, system prompt, and tools, and returns only
-    #   its final answer.
+    # - `subagent` maps names to subagents. Each is advertised as its own tool
+    #   named after its configured name with its configured description and a
+    #   `prompt` argument. Each subagent runs with its own upstream model,
+    #   system prompt, and tools, and returns only its final answer.
     # - `mcp` maps names to MCP servers. Hutian discovers each server's tools at
     #   startup and advertises them with the API-safe name
     #   `mcp__<server>__<tool>`; prompts display `mcp.<server>.<tool>`. Each

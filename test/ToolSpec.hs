@@ -156,7 +156,7 @@ tests =
               , "job_output"
               , "job_kill"
               , "webfetch"
-              , "subagent"
+              , "cheap"
               , "parallel"
               ]
     , testCase "tool summaries put the full description below a # name line" $ do
@@ -179,8 +179,8 @@ tests =
           "the parallel call list is rendered"
           ("# parallel(calls: array)" `elem` summaries)
         assertBool
-          "enum values are inlined"
-          ("# subagent(name: cheap, prompt: str)" `elem` summaries)
+          "the subagent tool is named per subagent"
+          ("# cheap(prompt: str)" `elem` summaries)
     , testCase "tool summaries keep long descriptions complete" $ do
         let summaries = toolSummaryLines (toolDefinitionsFor configuredTools)
         assertBool
@@ -214,19 +214,19 @@ tests =
           (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow}))
           (ToolCall "call-1" "webfetch" "{\"url\":\"file:///etc/passwd\"}")
           @?= PlanRefuse "tool error: only http and https URLs are supported"
-    , testCase "subagent plans select a configured selector" $ do
+    , testCase "subagent plans resolve the per-subagent tool name" $ do
         planToolWith configuredTools subagentCall
           @?= PlanExecute RunNow (RunSubagent cheapAgent "summarize this")
         planToolWith
           configuredTools
-          (ToolCall "call-1" "subagent" "{\"name\":\"missing\",\"prompt\":\"hi\"}")
-          @?= PlanRefuse "tool error: unknown subagent: missing"
+          (ToolCall "call-1" "missing" "{\"prompt\":\"hi\"}")
+          @?= PlanRefuse "tool error: unknown tool: missing"
         planToolWith
           configuredTools
-          (ToolCall "call-1" "subagent" "{\"name\":\"cheap\",\"prompt\":\"  \"}")
+          (ToolCall "call-1" "cheap" "{\"prompt\":\"  \"}")
           @?= PlanRefuse "tool error: the subagent prompt is empty"
         planToolWith (toolCatalog defaultToolConfig) subagentCall
-          @?= PlanRefuse "tool error: the model subagent tool is disabled"
+          @?= PlanRefuse "tool error: unknown tool: cheap"
     , testCase "MCP tools are namespaced and planned with validated arguments" $ do
         map toolNameOf (toolDefinitionsFor mcpToolsConfig)
           @?= ["mcp__demo__search", "parallel"]
@@ -258,18 +258,21 @@ tests =
         assertBool
           "no separate server line"
           (not ("MCP server:" `isInfixOf` definitions))
-    , testCase "the subagent tool advertises its selectors and descriptions" $ do
+    , testCase "each subagent is advertised as its own tool" $ do
         let definitions =
               LBS8.unpack (Aeson.encode (toolDefinitionsFor configuredTools))
         assertBool
-          "the selector enum"
-          ("\"enum\":[\"cheap\"]" `isInfixOf` definitions)
+          "the per-subagent tool name"
+          ("\"name\":\"cheap\"" `isInfixOf` definitions)
         assertBool
           "the configured description"
-          ("cheap: Summarize pages when current information is needed." `isInfixOf` definitions)
+          ("Summarize pages when current information is needed." `isInfixOf` definitions)
         assertBool
-          "the prompt guidance"
-          ("cannot see this conversation" `isInfixOf` definitions)
+          "the prompt argument"
+          ("\"prompt\"" `isInfixOf` definitions)
+        assertBool
+          "no aggregated catalogue"
+          (not ("Configured subagents" `isInfixOf` definitions))
     , testCase "aborting tool calls records a result for every call" $
         abortToolCalls
           emptyConversation
@@ -428,7 +431,7 @@ tests =
             RunNow
             ( Parallel
                 [ ToolCall "call-1.1" "shell" (jsonText shellArguments)
-                , ToolCall "call-1.2" "subagent" (jsonText subagentArguments)
+                , ToolCall "call-1.2" "cheap" (jsonText subagentArguments)
                 , ToolCall "call-1.3" "mcp__demo__search" (jsonText mcpSearchArguments)
                 ]
             )
@@ -467,7 +470,7 @@ tests =
             assertBool
               "results keep the request order"
               ("[1] shell\nfirst\n\n[2] shell\nsecond\n" `isInfixOf` output)
-    , testCase "parallel subagents run concurrently and deny approval prompts" $
+    , testCase "parallel subagents run in parallel and deny approval prompts" $
         withTemporaryDirectory "hutian-parallel-subagents" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             started <- newMVar (0 :: Int)
@@ -496,7 +499,7 @@ tests =
                     [subagentBatchCall "one", subagentBatchCall "two"]
                 )
             case outcome of
-              Nothing -> assertFailure "parallel subagents did not run concurrently"
+              Nothing -> assertFailure "parallel subagents did not run in parallel"
               Just (status, conversation) -> do
                 status @?= ToolsCompleted
                 output <- singleResult conversation
@@ -656,10 +659,8 @@ shellBatchCall command =
 subagentBatchCall :: String -> Value
 subagentBatchCall prompt =
   object
-    [ "tool" .= ("subagent" :: String)
-    , "arguments"
-        .= object
-          ["name" .= ("cheap" :: String), "prompt" .= prompt]
+    [ "tool" .= ("cheap" :: String)
+    , "arguments" .= object ["prompt" .= prompt]
     ]
 
 mcpBatchCall :: String -> Value
@@ -673,8 +674,7 @@ shellArguments :: Value
 shellArguments = object ["command" .= ("printf hi" :: String)]
 
 subagentArguments :: Value
-subagentArguments =
-  object ["name" .= ("cheap" :: String), "prompt" .= ("go" :: String)]
+subagentArguments = object ["prompt" .= ("go" :: String)]
 
 mcpSearchArguments :: Value
 mcpSearchArguments = object ["query" .= ("haskell" :: String)]
@@ -710,7 +710,7 @@ webfetchCall :: ToolCall
 webfetchCall = ToolCall "call-1" "webfetch" "{\"url\":\"https://example.test/page\"}"
 
 subagentCall :: ToolCall
-subagentCall = ToolCall "call-1" "subagent" "{\"name\":\"cheap\",\"prompt\":\"summarize this\"}"
+subagentCall = ToolCall "call-1" "cheap" "{\"prompt\":\"summarize this\"}"
 
 cheapAgent :: SubagentConfig
 cheapAgent =

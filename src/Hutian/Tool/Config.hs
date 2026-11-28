@@ -47,9 +47,9 @@ data AgentConfig = AgentConfig
   }
   deriving stock (Eq, Show)
 
--- | One configured subagent. The name is the selector the main model uses; the
--- model is the upstream name sent to the shared API. Subagents run serially and
--- only their final answer is returned to the caller.
+-- | One configured subagent. The name is used to derive the model-facing tool
+-- name; the model is the upstream name sent to the shared API. Only the final
+-- answer is returned to the caller.
 data SubagentConfig = SubagentConfig
   { subagentName :: String
   , subagentAgent :: AgentConfig

@@ -62,6 +62,10 @@ All notable changes to Hutian are documented here. The format follows
 - MCP result handlers now nest under the tool that produced the result: the
   block is labeled `mcp.<server>.<tool>.handler` and its prompts extend that
   path, instead of `mcp.<server>.handlers.<tool>`.
+- Each configured subagent is advertised as its own tool named after its
+  configured name with only a `prompt` argument. The tool description is the
+  configured subagent description, so the main model selects it like any other
+  tool instead of choosing a selector from one shared `subagent` tool.
 
 ### Fixed
 

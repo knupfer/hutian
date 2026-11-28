@@ -19,6 +19,7 @@ module Hutian.Mcp.Protocol
   , mcpToolResultText
   , parseTools
   , protocolError
+  , sanitizeName
   , selectJsonRpcResponse
   ) where
 

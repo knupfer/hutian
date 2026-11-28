@@ -128,7 +128,7 @@ runToolCalls jobs workingDirectory policy conversation calls = do
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = Nothing
       , toolRuntimeSubagent = \_ _ _ ->
-          pure (Left "tool error: the model subagent tool is disabled")
+          pure (Left "tool error: the model subagent tools are disabled")
       , toolRuntimeHandler = \_ _ _ _ _ ->
           pure (Left "tool error: the model result handler is disabled")
       }

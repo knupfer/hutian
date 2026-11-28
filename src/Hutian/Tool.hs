@@ -26,7 +26,7 @@ import Data.Aeson.KeyMap (KeyMap)
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Aeson.Types (Result (..))
 import Data.Char (isControl, isSpace)
-import Data.List (intercalate, isPrefixOf)
+import Data.List (isPrefixOf)
 import Data.Maybe (listToMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -41,7 +41,7 @@ import Hutian.Jobs
   , lineCountValue
   , maxJobOutputLines
   )
-import Hutian.Mcp.Protocol (mcpToolDefinition, mcpToolFunctionName)
+import Hutian.Mcp.Protocol (mcpToolDefinition, mcpToolFunctionName, sanitizeName)
 import Hutian.Policy (ToolPolicy (..), toolPolicyAdvertised)
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -78,15 +78,16 @@ data BuiltinTool
   | BuiltinJobOutput
   | BuiltinJobKill
   | BuiltinWebfetch
-  | BuiltinSubagent
   | BuiltinParallel
   deriving stock (Eq, Show, Enum, Bounded)
 
--- | A resolved tool name. An MCP tool carries the server that advertised it,
--- so planning never has to match names a second time.
+-- | A resolved tool name. An MCP tool carries the server that advertised it and
+-- a subagent carries its configuration, so planning never has to match names a
+-- second time.
 data ToolRef
   = BuiltinRef BuiltinTool
   | McpRef McpServer McpTool
+  | SubagentRef SubagentConfig
   deriving stock (Eq, Show)
 
 -- | What a tool call asks to do, after its arguments have been decoded.
@@ -98,7 +99,7 @@ data ToolAction
   | FetchUrl String
   | RunSubagent SubagentConfig String
   | CallMcp McpServer McpTool Value
-  | -- | Run independent tool calls concurrently and return their outputs in
+  | -- | Run independent tool calls in parallel and return their outputs in
     -- the order they were requested.
     Parallel [ToolCall]
   deriving stock (Eq, Show)
@@ -151,9 +152,7 @@ toolDefinitionsFor catalog =
     webfetchTools
       | toolPolicyAdvertised (catalogWebfetch catalog) = [webfetchTool]
       | otherwise = []
-    subagentDefinitions
-      | null (catalogSubagents catalog) = []
-      | otherwise = [subagentTool (catalogSubagents catalog)]
+    subagentDefinitions = map subagentTool (catalogSubagents catalog)
     mcpTools = concatMap serverTools (catalogMcp catalog)
     serverTools server
       | toolPolicyAdvertised (mcpServerPolicyOf server) =
@@ -296,54 +295,35 @@ webfetchTool =
         ]
     )
 
-subagentTool :: [SubagentConfig] -> Value
-subagentTool agents =
+subagentTool :: SubagentConfig -> Value
+subagentTool agent =
   functionTool
-    "subagent"
-    ( "Delegate a self-contained task to one configured subagent and return only "
-        ++ "its final answer. Subagents cannot see this conversation, so include "
-        ++ "all relevant context in the prompt and state the final output you "
-        ++ "need. They run one at a time, use their own system prompt and tools, "
-        ++ "and share this model API.\n\nConfigured subagents:\n"
-        ++ subagentCatalogue agents
-    )
+    (subagentToolName agent)
+    (agentDescription (subagentAgent agent))
     ( object
         [ "type" .= ("object" :: String)
         , "properties" .=
             object
-              [ "name"
-                  .= enumProperty
-                    "The configured subagent name."
-                    (map subagentName agents)
-              , "prompt"
-                  .= stringProperty
-                    "A self-contained task. The subagent cannot see this conversation, so include all relevant context and state the final output you need."
-              ]
-        , "required" .= ["name" :: String, "prompt" :: String]
+              ["prompt" .= stringProperty "The task for this subagent."]
+        , "required" .= ["prompt" :: String]
         ]
     )
 
--- | List the configured selectors with the descriptions their owners supplied.
--- The main model sees this in the tool description, which is how it learns when
--- a subagent is appropriate and what each one can do.
-subagentCatalogue :: [SubagentConfig] -> String
-subagentCatalogue = intercalate "\n" . map entry
-  where
-    entry agent = "- " ++ subagentName agent ++ ": " ++ agentDescription (subagentAgent agent)
+-- | The model-facing name of one subagent. The configured name shares the tool
+-- namespace, so it must not collide with a built-in or MCP tool name.
+subagentToolName :: SubagentConfig -> String
+subagentToolName = sanitizeName . subagentName
 
 parallelTool :: Value
 parallelTool =
   functionTool
     "parallel"
-    ( "Run independent shell commands, configured subagents, and MCP tools "
-        ++ "concurrently and wait until every call finishes. Results are returned "
-        ++ "in the order the calls were given. Each call is an object with "
-        ++ "\"tool\" and \"arguments\" (for example {\"tool\":\"shell\","
-        ++ "\"arguments\":{\"command\":\"cargo test\"}} or {\"tool\":\"subagent\","
-        ++ "\"arguments\":{\"name\":\"reviewer\",\"prompt\":\"...\"}}). "
-        ++ "Only batch calls that do not depend on each other; shell commands "
-        ++ "share the workspace and may conflict. Subagents run without approval "
-        ++ "prompts, so tools configured as ask are denied inside them."
+    ( "Run independent tool calls in parallel and return their outputs in the "
+        ++ "order given. Any known tool can be used; each call is an object with "
+        ++ "\"tool\" and \"arguments\". Only parallelize calls that do not depend "
+        ++ "on each other, since calls share the workspace and may conflict. "
+        ++ "Subagents run without approval prompts, so tools configured as ask are "
+        ++ "denied inside them."
     )
     ( object
         [ "type" .= ("object" :: String)
@@ -352,7 +332,7 @@ parallelTool =
               [ "calls"
                   .= object
                     [ "type" .= ("array" :: String)
-                    , "description" .= ("The independent calls to run concurrently." :: String)
+                    , "description" .= ("The independent calls to run in parallel." :: String)
                     , "minItems" .= (1 :: Int)
                     , "maxItems" .= maxParallelCalls
                     , "items"
@@ -362,7 +342,7 @@ parallelTool =
                               object
                                 [ "tool"
                                     .= stringProperty
-                                      "shell, subagent, or a namespaced MCP tool name."
+                                      "Any known tool name."
                                 , "arguments"
                                     .= object
                                       [ "type" .= ("object" :: String)
@@ -376,14 +356,6 @@ parallelTool =
         , "required" .= ["calls" :: String]
         ]
     )
-
-enumProperty :: String -> [String] -> Value
-enumProperty description values =
-  object
-    [ "type" .= ("string" :: String)
-    , "description" .= (description :: String)
-    , "enum" .= values
-    ]
 
 commandTool :: String -> String -> Value
 commandTool name description =
@@ -426,12 +398,16 @@ integerProperty description =
     ]
 
 -- | Resolve a model tool name against the catalog. Unknown names return
--- 'Nothing'; MCP names are matched against every discovered server.
+-- 'Nothing'; MCP and subagent names are matched against their configured
+-- catalogs.
 resolveTool :: ToolCatalog -> String -> Maybe ToolRef
 resolveTool catalog name =
   case builtinToolFromName name of
     Just tool -> Just (BuiltinRef tool)
-    Nothing -> uncurry McpRef <$> findMcpTool (catalogMcp catalog) name
+    Nothing ->
+      case findMcpTool (catalogMcp catalog) name of
+        Just (server, tool) -> Just (McpRef server tool)
+        Nothing -> SubagentRef <$> findSubagent (catalogSubagents catalog) name
 
 builtinToolFromName :: String -> Maybe BuiltinTool
 builtinToolFromName name =
@@ -448,7 +424,6 @@ builtinToolName BuiltinJobs = "jobs"
 builtinToolName BuiltinJobOutput = "job_output"
 builtinToolName BuiltinJobKill = "job_kill"
 builtinToolName BuiltinWebfetch = "webfetch"
-builtinToolName BuiltinSubagent = "subagent"
 builtinToolName BuiltinParallel = "parallel"
 
 -- | Resolve the policy for a tool. 'Nothing' means the tool is not configured
@@ -457,22 +432,21 @@ policyFor :: ToolCatalog -> ToolRef -> Maybe ToolPolicy
 policyFor catalog (BuiltinRef tool) =
   case tool of
     BuiltinWebfetch -> Just (catalogWebfetch catalog)
-    BuiltinSubagent
-      | null (catalogSubagents catalog) -> Nothing
-      | otherwise -> Just ToolAllow
     BuiltinParallel
       | parallelAdvertised catalog -> Just ToolAllow
       | otherwise -> Just ToolDeny
     _ -> Just (catalogShell catalog)
+policyFor _ (SubagentRef _) = Just ToolAllow
 policyFor _ (McpRef server _) = Just (mcpServerPolicyOf server)
 
 disabledText :: ToolRef -> String
 disabledText (BuiltinRef tool) =
   case tool of
     BuiltinWebfetch -> "the model webfetch tool is disabled"
-    BuiltinSubagent -> "the model subagent tool is disabled"
     BuiltinParallel -> "the model parallel tool is disabled"
     _ -> "the model shell tools are disabled"
+disabledText (SubagentRef agent) =
+  "the model subagent " ++ subagentName agent ++ " is disabled"
 disabledText (McpRef server _) =
   "the MCP server " ++ mcpServerNameOf server ++ " is disabled"
 
@@ -526,19 +500,15 @@ decodeToolAction catalog ref call =
           ReadJobOutput <$> jobIdFrom arguments <*> linesFrom arguments
         BuiltinJobKill -> KillJob <$> (argumentsObject call >>= jobIdFrom)
         BuiltinWebfetch -> FetchUrl <$> (stringArgument "url" call >>= webUrl)
-        BuiltinSubagent -> do
-          arguments <- argumentsObject call
-          name <- stringFrom "name" arguments
-          prompt <- stringFrom "prompt" arguments
-          if all isSpace prompt
-            then Left "the subagent prompt is empty"
-            else
-              case filter ((== name) . subagentName) (catalogSubagents catalog) of
-                agent : _ -> Right (RunSubagent agent prompt)
-                [] -> Left ("unknown subagent: " ++ name)
         BuiltinParallel -> do
           arguments <- argumentsObject call
           Parallel <$> parallelCallsFrom catalog call arguments
+    SubagentRef agent -> do
+      arguments <- argumentsObject call
+      prompt <- stringFrom "prompt" arguments
+      if all isSpace prompt
+        then Left "the subagent prompt is empty"
+        else Right (RunSubagent agent prompt)
     McpRef server tool -> CallMcp server tool <$> mcpArguments call
 
 -- | Decode the calls of a parallel request. The outer tool only accepts the
@@ -581,7 +551,7 @@ parallelCallFrom catalog outer index value =
           Just _ -> Left "parallel call arguments must be a JSON object"
       case resolveTool catalog name of
         Just (BuiltinRef BuiltinShell) -> pure ()
-        Just (BuiltinRef BuiltinSubagent) -> pure ()
+        Just (SubagentRef _) -> pure ()
         Just (McpRef _ _) -> pure ()
         _ -> Left ("parallel cannot run tool: " ++ name)
       pure
@@ -606,6 +576,14 @@ findMcpTool servers name =
     | server <- servers
     , tool <- mcpServerTools server
     , mcpToolFunctionName (mcpServerNameOf server) (mcpToolName tool) == name
+    ]
+
+findSubagent :: [SubagentConfig] -> String -> Maybe SubagentConfig
+findSubagent agents name =
+  listToMaybe
+    [ agent
+    | agent <- agents
+    , subagentToolName agent == name
     ]
 
 mcpArguments :: ToolCall -> Either String Value
