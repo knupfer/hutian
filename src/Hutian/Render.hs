@@ -226,9 +226,20 @@ systemPromptText :: TurnContext -> String -> String
 systemPromptText = requestBlockText "system"
 
 -- | The tool definitions sent with the request, shown in high verbosity right
--- after the system block. The body is the exact JSON, dimmed.
+-- after the system block. The body is the exact JSON, highlighted like MCP
+-- tool arguments.
 toolsPromptText :: TurnContext -> String -> String
-toolsPromptText = requestBlockText "tools"
+toolsPromptText _ "" = ""
+toolsPromptText context text =
+  requestLabel "tools" context
+    ++ "\n"
+    ++ highlightJsonText text
+    ++ reset
+    ++ newline
+  where
+    newline
+      | "\n" `isSuffixOf` text = ""
+      | otherwise = "\n"
 
 requestBlockText :: String -> TurnContext -> String -> String
 requestBlockText _ _ "" = ""

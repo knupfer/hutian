@@ -11,6 +11,7 @@ import Hutian.Console
   , withGrayOutput
   )
 import Hutian.Context (TurnContext (MainContext))
+import Hutian.Highlight (highlightJsonText)
 import Hutian.Render
   ( ToolApproval (..)
   , approvalDecisionText
@@ -79,26 +80,21 @@ tests =
           consoleWriteErrorLine "tool error"
           output <- readOutput
           output @?= boldRed ++ "tool error" ++ reset ++ "\r\n"
-    , testCase "tool summaries print under a tools label, one per line" $
+    , testCase "tool definitions print as the JSON sent with the request" $
         withPseudoTerminalOutput $ \readOutput -> do
-          consoleWriteToolDefinitions
-            MainContext
-            [ "# shell(command: str)"
-            , "Run a shell command."
-            , "# jobs()"
-            , "List background jobs."
-            ]
+          let definitions =
+                "[{\"type\":\"function\",\"function\":{\"name\":\"shell\"}},"
+                  ++ "{\"type\":\"function\",\"function\":{\"name\":\"jobs\"}}]"
+          consoleWriteToolDefinitions MainContext definitions
           output <- readOutput
           let plain = filter (/= '\r') (stripAnsi output)
           assertBool "tools label" ("tools\n" `isInfixOf` plain)
           assertBool
-            "one summary per line"
-            ( "# shell(command: str)\nRun a shell command.\n# jobs()\nList background jobs."
-                `isInfixOf` plain
-            )
+            "the exact JSON follows the label"
+            (("tools\n" ++ definitions) `isInfixOf` plain)
           assertBool
-            "headings use the dim Markdown palette"
-            ("38;2;82;108;150" `isInfixOf` output)
+            "the body uses JSON highlighting"
+            ((highlightJsonText definitions ++ reset) `isInfixOf` output)
     , testCase "a subagent prompt keeps the task's line structure" $
         withPseudoTerminalOutput $ \readOutput -> do
           consoleWriteSubagentPrompt "cheap.ask" "line one\nline two"
@@ -142,7 +138,7 @@ tests =
           filter (/= '\r') (stripAnsi output) @?= "mcp.demo.search.handler.ask\n"
     , testCase "an empty tool catalog prints no tools block" $
         withPseudoTerminalOutput $ \readOutput -> do
-          consoleWriteToolDefinitions MainContext []
+          consoleWriteToolDefinitions MainContext ""
           output <- readOutput
           output @?= ""
     ]

@@ -46,17 +46,9 @@ import Control.Exception (IOException, catch, finally, mask)
 import Control.Monad (when)
 import qualified Data.ByteString as BS
 import Data.Foldable (for_)
-import Data.List (intercalate)
-import qualified Data.Text as Text
 import Foreign.Marshal.Alloc (allocaBytes)
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
 import Hutian.Highlight (sanitize, sanitizeOutput)
-import Hutian.Markdown
-  ( MarkdownFlavor (..)
-  , finishMarkdownWith
-  , initialMarkdownStateWithWidth
-  , renderMarkdownWith
-  )
 import Hutian.Render
   ( CursorStyle (..)
   , OutputKind (..)
@@ -236,30 +228,13 @@ consoleWriteSystemPrompt context prompt = do
   consoleWrite (systemPromptText context (sanitizeOutput prompt))
   consoleFlush
 
--- | Show the tool definitions sent with the request in high verbosity as one
--- concise line per tool. The label follows the turn palette.
-consoleWriteToolDefinitions :: TurnContext -> [String] -> IO ()
-consoleWriteToolDefinitions _ [] = pure ()
-consoleWriteToolDefinitions context summaries = do
-  width <- consoleWidth
-  consoleWrite
-    ( toolsPromptText
-        context
-        (renderedMarkdown width (sanitizeOutput (intercalate "\n" summaries)))
-    )
+-- | Show the tool definitions sent with the request in high verbosity as the
+-- exact JSON array from the request body. The label follows the turn palette.
+consoleWriteToolDefinitions :: TurnContext -> String -> IO ()
+consoleWriteToolDefinitions _ "" = pure ()
+consoleWriteToolDefinitions context definitions = do
+  consoleWrite (toolsPromptText context (sanitizeOutput definitions))
   consoleFlush
-
--- | Render Markdown with the same dim palette as thinking blocks.
-renderedMarkdown :: Int -> String -> String
-renderedMarkdown width source =
-  let flavor = DimMarkdown grayForeground
-      (state, output) =
-        renderMarkdownWith
-          flavor
-          (initialMarkdownStateWithWidth width)
-          (Text.pack source)
-      trailing = finishMarkdownWith flavor state
-   in output ++ trailing
 
 -- | Show one line of command or job output in gray. Streamed and multi-line
 -- output goes through 'withGrayOutput'; a single line is written atomically so

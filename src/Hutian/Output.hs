@@ -56,7 +56,7 @@ import Hutian.Shell (CapturedOutput (..))
 data OutputEvent
   = PresentChunk String
   | PresentSystemPrompt TurnContext String
-  | PresentToolDefinitions TurnContext [String]
+  | PresentToolDefinitions TurnContext String
   | PresentSubagentPrompt String String
   | PresentHandlerPrompt TurnContext String Bool String
   | PresentToolCommand TurnContext String String
@@ -107,8 +107,8 @@ presentInteractive event =
       unless (null text) (consoleWrite text >> consoleFlush)
     PresentSystemPrompt context prompt ->
       consoleWriteSystemPrompt context prompt
-    PresentToolDefinitions context summaries ->
-      consoleWriteToolDefinitions context summaries
+    PresentToolDefinitions context definitions ->
+      consoleWriteToolDefinitions context definitions
     PresentSubagentPrompt label prompt ->
       consoleWriteSubagentPrompt label prompt
     PresentHandlerPrompt context label showBody prompt ->

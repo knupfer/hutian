@@ -48,8 +48,7 @@ import Hutian.Session
   )
 import Hutian.Shell (executableCommands)
 import Hutian.Terminal (promptForInput)
-import Hutian.Tool (toolDefinitionsFor)
-import Hutian.Tool.Summary (toolSummaryLines)
+import Hutian.Tool (toolDefinitionsText)
 import Hutian.Transcript
   ( SessionInfo (..)
   , TranscriptEvent (..)
@@ -134,7 +133,7 @@ runInteractive env = do
       (unSystemPrompt (settingSystemPrompt settings))
     consoleWriteToolDefinitions
       MainContext
-      (toolSummaryLines (toolDefinitionsFor (settingTools settings)))
+      (toolDefinitionsText (settingTools settings))
   runSession
     (sessionEffects env commands)
     session

@@ -55,7 +55,7 @@ import Hutian.Shell
   ( runShellCommand
   , runShellCommandStreaming
   )
-import Hutian.Tool (toolDefinitionsFor)
+import Hutian.Tool (toolDefinitionsText)
 import Hutian.Tool.Catalog
   ( ToolCatalog
   , catalogMcp
@@ -69,7 +69,6 @@ import Hutian.Tool.Config
   , ToolConfig (..)
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
-import Hutian.Tool.Summary (toolSummaryLines)
 import Hutian.Transcript (TranscriptEvent (..))
 import Hutian.Transcript.Recorder
   ( Transcript
@@ -303,7 +302,7 @@ runAgent env output parent presentation agentName agent prompt = do
       output
       ( PresentToolDefinitions
           childContext
-          (toolSummaryLines (toolDefinitionsFor (settingTools subagentSettings)))
+          (toolDefinitionsText (settingTools subagentSettings))
       )
   case presentation of
     SubagentPromptPresentation ->

@@ -87,10 +87,11 @@ building.
   `"ask"` mode, listing jobs and reading logs are free; starting and stopping
   jobs need approval.
 - `parallel`: runs independent tool calls in parallel and returns their outputs
-  in the order requested. It blocks until every call finishes; use
-  `shell_background` for detached processes. Approval questions are collected
-  before the batch starts, and subagents in a batch deny tools configured as
-  `"ask"`.
+  in the order requested. Any advertised tool except `parallel` itself can be
+  batched; its `tool` field is an enum of their names. It blocks until every
+  call finishes; use `shell_background` for detached processes. Approval
+  questions are collected before the batch starts, and subagents in a batch
+  deny tools configured as `"ask"`.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
 - `subagent`: names mapped to subagents, each with a `model`, a `description`, a
   `systemPrompt`, and its own `tools`. Each is advertised as its own tool named
@@ -188,7 +189,8 @@ with `foo.` (`foo.ask`, `foo.think`, `foo.answer`, `foo.shell`,
   only their prompt.
 - `"normal"`: adds main-agent thinking; a subagent's final answer streams dim.
 - `"high"`: everything, including full reasoning and every subagent block, plus
-  the exact system message and a `# name(...)` description per tool.
+  the exact system message and the exact JSON tool definitions sent with the
+  request.
 
 Only the user's prompt and the top-level answer use normal emphasis. Reasoning,
 tool calls, tool output, subagents, and handlers are dimmed. Handler input is

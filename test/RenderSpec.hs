@@ -5,6 +5,7 @@ import Hutian.Ansi (darkenColour, rgb)
 import qualified Hutian.Ansi as Ansi
 import Hutian.Context (TurnContext (MainContext), askLabel, subagentContext)
 import Hutian.Editor (cursorPosition, initialPrompt, setPromptText)
+import Hutian.Highlight (highlightJsonText)
 import Hutian.Render
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -239,10 +240,11 @@ tests =
           "dim subagent text"
           ((grayForeground ++ "subagent rules\n" ++ reset) `isInfixOf` subagentOutput)
         systemPromptText MainContext "" @?= ""
-    , testCase "tool definitions use the turn palette and keep the JSON" $ do
-        let mainOutput = toolsPromptText MainContext "[\n  {\"name\": \"shell\"}\n]\n"
+    , testCase "tool definitions use the turn palette and highlight the JSON" $ do
+        let source = "[\n  {\"name\": \"shell\"}\n]"
+            mainOutput = toolsPromptText MainContext source
             subagentOutput =
-              toolsPromptText (subagentContext MainContext "cheap") "[]\n"
+              toolsPromptText (subagentContext MainContext "cheap") "[]"
         assertBool
           "dim teal main label"
           ((dimTealForeground ++ "tools" ++ reset) `isInfixOf` mainOutput)
@@ -250,11 +252,11 @@ tests =
           "dim blue subagent label"
           ((dimBlueForeground ++ "cheap.tools" ++ reset) `isInfixOf` subagentOutput)
         assertBool
-          "dim main JSON"
-          ((grayForeground ++ "[\n  {\"name\": \"shell\"}\n]\n" ++ reset) `isInfixOf` mainOutput)
+          "the exact JSON is kept"
+          (source `isInfixOf` stripAnsi mainOutput)
         assertBool
-          "dim subagent JSON"
-          ((grayForeground ++ "[]\n" ++ reset) `isInfixOf` subagentOutput)
+          "the body uses JSON highlighting"
+          (("\n" ++ highlightJsonText source ++ reset) `isInfixOf` mainOutput)
         toolsPromptText MainContext "" @?= ""
     , testCase "grayOutputText wraps terminal output and resets" $
         grayOutputText True "hello"

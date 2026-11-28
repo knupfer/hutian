@@ -8,9 +8,10 @@ import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Data.Map.Strict as Map
-import Data.List (isInfixOf, isSuffixOf)
 import qualified Data.Text as Text
 import Hutian.Conversation
   ( Conversation
@@ -26,7 +27,7 @@ import Hutian.Jobs
   , maxJobOutputLines
   )
 import Hutian.Jobs.Runtime (JobRuntime, withJobRuntime)
-import Hutian.Json (jsonText)
+import Hutian.Json (jsonText, objectField)
 import Hutian.Mcp (newMcpSessionCache)
 import Hutian.Output (Output (..), interactiveOutput, silentOutput)
 import Hutian.Context (TurnContext (..))
@@ -49,7 +50,6 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCalls, runToolCallsWith)
-import Hutian.Tool.Summary (toolSummaryLines)
 import Hutian.Transcript.Recorder (Transcript, closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist)
@@ -159,45 +159,29 @@ tests =
               , "cheap"
               , "parallel"
               ]
-    , testCase "tool summaries put the full description below a # name line" $ do
-        let summaries = toolSummaryLines (toolDefinitionsFor configuredTools)
-            shellDescription =
-              "Run a shell command with /bin/sh -c in the sandbox. "
-                ++ "Use it to inspect files, run builds and tests, and modify the workspace. "
-                ++ "Each command starts in the sandbox working directory in a fresh shell, "
-                ++ "so cd and exported variables do not persist between calls; use absolute "
-                ++ "paths or combine steps such as cd dir && cmd in one command."
-        assertBool "name line" ("# shell(command: str)" `elem` summaries)
+    , testCase "parallel is advertised when only webfetch is enabled" $
+        map
+          toolNameOf
+          (toolDefinitionsFor (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow})))
+          @?= ["webfetch", "parallel"]
+    , testCase "the tools block carries the JSON array sent to the model" $ do
+        let definitions = toolDefinitionsText configuredTools
         assertBool
-          "the description follows on the next line"
-          (["# shell(command: str)", shellDescription] `isInfixOf` summaries)
-        assertBool "a tool without parameters" ("# jobs()" `elem` summaries)
+          "a JSON array"
+          ("[{" `isPrefixOf` definitions && "}]" `isSuffixOf` definitions)
         assertBool
-          "required parameters precede optional ones"
-          ("# job_output(job_id: int, lines?: int)" `elem` summaries)
+          "the shell definition"
+          ("\"name\":\"shell\"" `isInfixOf` definitions)
         assertBool
-          "the parallel call list is rendered"
-          ("# parallel(calls: array)" `elem` summaries)
-        assertBool
-          "the subagent tool is named per subagent"
-          ("# cheap(prompt: str)" `elem` summaries)
-    , testCase "tool summaries keep long descriptions complete" $ do
-        let summaries = toolSummaryLines (toolDefinitionsFor configuredTools)
-        assertBool
-          "the end of a long description is present"
-          (any (isSuffixOf "block the turn.") summaries)
-        assertBool
-          "no summary line is truncated"
-          (not (any ("…" `isSuffixOf`) summaries))
-    , testCase "tool summaries keep description line breaks" $ do
-        let summaries = toolSummaryLines (toolDefinitionsFor mcpToolsConfig)
-        assertBool
-          "the description keeps its own line"
-          ( [ "# mcp__demo__search(query?: str)"
-            , "Search the web."
-            ]
-              `isInfixOf` summaries
+          "the subagent definition uses its configured description"
+          ( "\"name\":\"cheap\"" `isInfixOf` definitions
+              && "Summarize pages when current information is needed." `isInfixOf` definitions
           )
+        assertBool
+          "no rendered summary lines"
+          (not ("# shell(" `isInfixOf` definitions))
+    , testCase "an empty catalog has no tools block" $
+        toolDefinitionsText (toolCatalog defaultToolConfig) @?= ""
     , testCase "webfetch plans follow the configured policy" $ do
         planToolWith
           (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow}))
@@ -425,7 +409,7 @@ tests =
         assertBool
           "no handler wrapper text"
           (not ("Results from this tool" `isInfixOf` definitions))
-    , testCase "parallel plans shell, subagent, and MCP calls in order" $
+    , testCase "parallel plans mixed tool calls in order" $
         planToolWith parallelToolsConfig parallelCall
           @?= PlanExecute
             RunNow
@@ -435,21 +419,43 @@ tests =
                 , ToolCall "call-1.3" "mcp__demo__search" (jsonText mcpSearchArguments)
                 ]
             )
-    , testCase "parallel rejects empty, malformed, and unsupported calls" $ do
+    , testCase "parallel rejects empty, malformed, and unknown calls" $ do
         planToolWith parallelToolsConfig (parallelWith "{\"calls\":[]}")
           @?= PlanRefuse "tool error: parallel needs at least one call"
         planToolWith parallelToolsConfig (parallelWith "{\"calls\":{}}")
           @?= PlanRefuse "tool error: calls must be an array"
         planToolWith parallelToolsConfig (parallelWith "{}")
           @?= PlanRefuse "tool error: missing array argument: calls"
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[{\"tool\":\"jobs\",\"arguments\":{}}]}")
-          @?= PlanRefuse "tool error: parallel cannot run tool: jobs"
+        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[{\"tool\":\"missing\",\"arguments\":{}}]}")
+          @?= PlanRefuse "tool error: parallel cannot run tool: missing"
         planToolWith
           parallelToolsConfig
           (parallelWith "{\"calls\":[{\"tool\":\"parallel\",\"arguments\":{\"calls\":[]}}]}")
           @?= PlanRefuse "tool error: parallel cannot run tool: parallel"
         planToolWith parallelToolsConfig (parallelWith "{\"calls\":[42]}")
           @?= PlanRefuse "tool error: each parallel call must be a JSON object"
+    , testCase "parallel batches any other tool" $
+        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[{\"tool\":\"jobs\",\"arguments\":{}}]}")
+          @?= PlanExecute RunNow (Parallel [ToolCall "call-1.1" "jobs" (jsonText (object []))])
+    , testCase "parallel enumerates the advertised tool names" $ do
+        parallelToolNames (toolDefinitionsFor parallelToolsConfig)
+          @?= [ "shell"
+              , "shell_background"
+              , "jobs"
+              , "job_output"
+              , "job_kill"
+              , "cheap"
+              , "mcp__demo__search"
+              ]
+        parallelToolNames (toolDefinitionsFor configuredTools)
+          @?= [ "shell"
+              , "shell_background"
+              , "jobs"
+              , "job_output"
+              , "job_kill"
+              , "webfetch"
+              , "cheap"
+              ]
     , testCase "parallel limits the batch size" $
         planToolWith
           parallelToolsConfig
@@ -805,3 +811,21 @@ toolNameOf (Object tool) =
         _ -> ""
     _ -> ""
 toolNameOf _ = ""
+
+-- | The tool names in the parallel schema's enum.
+parallelToolNames :: [Value] -> [String]
+parallelToolNames definitions =
+  case filter ((== "parallel") . toolNameOf) definitions of
+    definition : _ ->
+      case
+          objectField "function" definition
+            >>= objectField "parameters"
+            >>= objectField "properties"
+            >>= objectField "calls"
+            >>= objectField "items"
+            >>= objectField "properties"
+            >>= objectField "tool"
+            >>= objectField "enum" of
+        Just (Array values) -> [Text.unpack name | String name <- toList values]
+        _ -> []
+    [] -> []

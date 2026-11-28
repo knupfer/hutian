@@ -101,7 +101,6 @@ library
       Hutian.Tool.Catalog
       Hutian.Tool.Config
       Hutian.Tool.Exec
-      Hutian.Tool.Summary
       Hutian.Transcript
       Hutian.Transcript.Recorder
       Hutian.Verbosity
