@@ -23,7 +23,7 @@ import Hutian.Conversation
   , abortedToolMessage
   , appendToolResult
   )
-import Hutian.Context (TurnContext (MainContext))
+import Hutian.Context (TurnContext (MainContext), pathPrefix)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( jobKillResult
@@ -282,7 +282,7 @@ runToolCallWithPlan planner runtime conversation call plan = do
         RunSubagent {} -> pure ()
         Parallel {} -> present (PresentToolLabel context "parallel")
 
-    confirmAction = confirmActionFor output context call
+    confirmAction = confirmActionFor output context "" call
 
     deniedMessage action =
       case action of
@@ -406,22 +406,23 @@ presentMcpArguments output context displayName arguments =
 
 -- | Ask for one action's approval. The normal executor and the parallel
 -- executor share this, so a batched call is approved exactly like a direct one.
-confirmActionFor :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ToolApproval
-confirmActionFor output context call action =
+-- The prefix nests the label of a batched call under the parallel tool.
+confirmActionFor :: Output -> TurnContext -> String -> ToolCall -> ToolAction -> IO ToolApproval
+confirmActionFor output context prefix call action =
   case action of
     RunShell _ command ->
-      outputConfirmToolCommand output context (toolCallName call) command
+      outputConfirmToolCommand output context (prefix ++ toolCallName call) command
     FetchUrl url ->
-      outputConfirmToolCommand output context "webfetch" url
+      outputConfirmToolCommand output context (prefix ++ "webfetch") url
     CallMcp server tool arguments -> do
       presentMcpArguments
         output
         context
-        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
+        (prefix ++ mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
         arguments
       outputConfirmApproval output
     KillJob {} -> do
-      outputPresent output (PresentToolLabel context "job_kill")
+      outputPresent output (PresentToolLabel context (prefix ++ "job_kill"))
       outputConfirmApproval output
     _ -> pure ToolApproved
 
@@ -431,6 +432,10 @@ data ParallelItem = ParallelItem
   , parallelItemPlan :: ToolPlan
   , parallelItemDecision :: Maybe ToolApproval
   }
+
+-- | The label prefix for a call nested under the parallel tool.
+parallelPrefix :: String
+parallelPrefix = "parallel."
 
 -- | Run a parallel batch. Approvals are collected before any call starts, so
 -- prompts cannot race. A refused or denied call becomes an error entry in its
@@ -449,7 +454,7 @@ runParallelTool planner runtime calls = do
       decision <-
         case plan of
           PlanExecute AskUser action ->
-            Just <$> confirmActionFor output context inner action
+            Just <$> confirmActionFor output context parallelPrefix inner action
           _ -> pure Nothing
       pure
         ParallelItem
@@ -460,10 +465,59 @@ runParallelTool planner runtime calls = do
   if any ((== Just ToolAborted) . parallelItemDecision) items
     then pure (ToolsAborted, "")
     else do
+      mapM_ (previewParallelCall output context) items
       results <-
         mapConcurrentlyOrdered
           (map (runParallelCall planner runtime) items)
       pure (ToolsCompleted, parallelResultText results)
+
+-- | Show an automatic call before the batch starts so the reader can see what
+-- runs. Calls that needed approval were already shown by the approval prompt.
+previewParallelCall :: Output -> TurnContext -> ParallelItem -> IO ()
+previewParallelCall output context item =
+  case (parallelItemDecision item, parallelItemPlan item) of
+    (Nothing, PlanExecute _ action) -> present action
+    _ -> pure ()
+  where
+    call = parallelItemCall item
+    present action =
+      case action of
+        RunShell _ command ->
+          outputPresent
+            output
+            (PresentToolCommand context (parallelPrefix ++ toolCallName call) command)
+        FetchUrl url ->
+          outputPresent
+            output
+            (PresentToolCommand context (parallelPrefix ++ "webfetch") url)
+        CallMcp server tool arguments ->
+          presentMcpArguments
+            output
+            context
+            ( parallelPrefix
+                ++ mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
+            )
+            arguments
+        ListJobs ->
+          outputPresent output (PresentToolLabel context (parallelPrefix ++ "jobs"))
+        ReadJobOutput {} ->
+          outputPresent
+            output
+            (PresentToolLabel context (parallelPrefix ++ "job_output"))
+        KillJob {} ->
+          outputPresent output (PresentToolLabel context (parallelPrefix ++ "job_kill"))
+        RunSubagent agent prompt ->
+          outputPresent
+            output
+            ( PresentSubagentPrompt
+                ( pathPrefix context
+                    ++ parallelPrefix
+                    ++ subagentName agent
+                    ++ ".ask"
+                )
+                prompt
+            )
+        Parallel {} -> pure ()
 
 -- | Run one inner call with its already-collected approval decision. Live
 -- presentation is suppressed; the outer call prints the ordered results after
@@ -515,11 +569,13 @@ parallelCallText call conversation =
     text : _ -> text
     [] -> "tool error: parallel call produced no result"
 
+-- | One labelled block per call, in request order. The label says "Result" and
+-- names the call, so it cannot be mistaken for a list marker in the tool output.
 parallelResultText :: [(String, String)] -> String
 parallelResultText = intercalate "\n" . zipWith one [1 :: Int ..]
   where
     one index (name, text) =
-      "[" ++ show index ++ "] " ++ name ++ "\n" ++ withNewline text
+      "Result " ++ show index ++ " (" ++ name ++ "):\n" ++ withNewline text
     withNewline text
       | null text = "(no output)\n"
       | last text == '\n' = text

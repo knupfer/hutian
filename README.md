@@ -88,10 +88,11 @@ building.
   jobs need approval.
 - `parallel`: runs independent tool calls in parallel and returns their outputs
   in the order requested. Any advertised tool except `parallel` itself can be
-  batched; its `tool` field is an enum of their names. It blocks until every
-  call finishes; use `shell_background` for detached processes. Approval
-  questions are collected before the batch starts, and subagents in a batch
-  deny tools configured as `"ask"`.
+  batched; its `tool` field is an enum of their names. Each call and its
+  arguments are shown before the batch starts, then the labelled results
+  follow. It blocks until every call finishes; use `shell_background` for
+  detached processes. Approval questions are collected before the batch starts,
+  and subagents in a batch deny tools configured as `"ask"`.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
 - `subagent`: names mapped to subagents, each with a `model`, a `description`, a
   `systemPrompt`, and its own `tools`. Each is advertised as its own tool named

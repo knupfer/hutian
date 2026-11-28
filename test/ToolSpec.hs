@@ -456,11 +456,13 @@ tests =
               , "webfetch"
               , "cheap"
               ]
-    , testCase "parallel limits the batch size" $
-        planToolWith
-          parallelToolsConfig
-          (parallelWith (jsonText (object ["calls" .= nineCalls])))
-          @?= PlanRefuse "tool error: parallel supports at most 8 calls"
+    , testCase "parallel accepts batches larger than eight calls" $
+        case
+            planToolWith
+              parallelToolsConfig
+              (parallelWith (jsonText (object ["calls" .= nineCalls]))) of
+          PlanExecute RunNow (Parallel calls) -> length calls @?= 9
+          other -> assertFailure ("unexpected plan: " ++ show other)
     , testCase "parallel returns outputs in request order" $
         withTemporaryDirectory "hutian-parallel" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -475,7 +477,33 @@ tests =
             output <- singleResult conversation
             assertBool
               "results keep the request order"
-              ("[1] shell\nfirst\n\n[2] shell\nsecond\n" `isInfixOf` output)
+              ("Result 1 (shell):\nfirst\n\nResult 2 (shell):\nsecond\n" `isInfixOf` output)
+    , testCase "parallel shows each call's arguments before running" $
+        withTemporaryDirectory "hutian-parallel-preview" $ \directory ->
+          withJobRuntime directory directory $ \jobs ->
+            withPseudoTerminalOutput $ \readOutput -> do
+              runtime <- testRuntime directory jobs Nothing interactiveOutput
+              _ <-
+                runToolCallsWith
+                  runtime
+                  (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                  emptyConversation
+                  [ parallelCallWith
+                      [ shellBatchCall "printf first"
+                      , shellBatchCall "printf second"
+                      ]
+                  ]
+              output <- readOutput
+              let plain = stripAnsi output
+              assertBool
+                "the calls are nested under parallel"
+                ("parallel.shell" `isInfixOf` plain)
+              assertBool
+                "the first command is shown"
+                ("printf first" `isInfixOf` plain)
+              assertBool
+                "the second command is shown"
+                ("printf second" `isInfixOf` plain)
     , testCase "parallel subagents run in parallel and deny approval prompts" $
         withTemporaryDirectory "hutian-parallel-subagents" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do

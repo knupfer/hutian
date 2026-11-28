@@ -71,6 +71,8 @@ All notable changes to Hutian are documented here. The format follows
 - High verbosity prints the exact JSON tool definitions sent in the request
   body, highlighted with the same dim Skylighting JSON style as MCP tool
   arguments, instead of a rendered `# name(params)` summary.
+- `parallel` shows each batched call with its arguments before starting the
+  batch, then prints the labelled results in request order.
 
 ### Fixed
 

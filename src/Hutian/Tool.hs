@@ -194,11 +194,6 @@ parallelAdvertised catalog =
     || not (null (catalogSubagents catalog))
     || any (toolPolicyAdvertised . mcpServerPolicyOf) (catalogMcp catalog)
 
--- | The largest number of calls one parallel request may contain. The executor
--- starts them all at once, so this also bounds the number of threads.
-maxParallelCalls :: Int
-maxParallelCalls = 8
-
 -- | Append the result handler's description to a tool definition. The extra
 -- line tells the main model that the raw result is processed before it sees it.
 appendHandlerDescription :: String -> HandlerConfigs -> Value -> Value
@@ -345,7 +340,6 @@ parallelTool toolNames =
                   .= object
                     [ "type" .= ("array" :: String)
                     , "minItems" .= (1 :: Int)
-                    , "maxItems" .= maxParallelCalls
                     , "items"
                         .= object
                           [ "type" .= ("object" :: String)
@@ -532,17 +526,10 @@ parallelCallsFrom catalog outer arguments =
       case (Aeson.fromJSON value :: Result [Value]) of
         Error _ -> Left "calls must be an array"
         Success [] -> Left "parallel needs at least one call"
-        Success values
-          | length values > maxParallelCalls ->
-              Left
-                ( "parallel supports at most "
-                    ++ show maxParallelCalls
-                    ++ " calls"
-                )
-          | otherwise ->
-              traverse
-                (uncurry (parallelCallFrom catalog outer))
-                (zip [1 :: Int ..] values)
+        Success values ->
+          traverse
+            (uncurry (parallelCallFrom catalog outer))
+            (zip [1 :: Int ..] values)
 
 parallelCallFrom :: ToolCatalog -> ToolCall -> Int -> Value -> Either String ToolCall
 parallelCallFrom catalog outer index value =

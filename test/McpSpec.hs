@@ -315,8 +315,8 @@ tests =
                     ToolResultEntry _ output : _ ->
                       assertBool
                         "both results are returned in order"
-                        ( ( "[1] mcp.demo.search\nFound results\n\n"
-                              ++ "[2] mcp.demo.search\nFound results\n"
+                        ( ( "Result 1 (mcp.demo.search):\nFound results\n\n"
+                              ++ "Result 2 (mcp.demo.search):\nFound results\n"
                           )
                             `isInfixOf` output
                         )
