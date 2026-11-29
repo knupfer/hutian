@@ -222,7 +222,9 @@ shellBenchmarks :: Handle -> Benchmark
 shellBenchmarks sink =
   bgroup
     "shell"
-    [ bench "capture 64 KiB tool output" $
+    [ bench "capture tiny tool output" $
+        whnfIO (captureToolOutput sink 8)
+    , bench "capture 64 KiB tool output" $
         whnfIO (captureToolOutput sink 65536)
     , bench "capture 256 KiB tool output" $
         whnfIO (captureToolOutput sink 262144)

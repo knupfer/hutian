@@ -173,15 +173,16 @@ capturedBytes capture =
 -- | Read one captured pipe until the child exits and no more output is
 -- waiting. EOF is not enough: a background child can inherit the pipe and keep
 -- it open. The non-blocking poll and the active flag make both timeout and
--- interrupt stop promptly.
+-- interrupt stop promptly. Polling starts fast so a short command returns
+-- immediately, then backs off for a long-running silent process.
 readCapturedPipe :: ProcessHandle -> Handle -> PipeCapture -> IO ()
 readCapturedPipe processHandle source capture =
-  (go `catch` \(_ :: IOException) -> pure ())
+  (go captureFastPullMicros `catch` \(_ :: IOException) -> pure ())
     `finally` do
       ignoreIOException (hClose source)
       putMVar (pipeCaptureDone capture) ()
   where
-    go = do
+    go delay = do
       active <- readIORef (pipeCaptureActive capture)
       if not active
         then pure ()
@@ -192,15 +193,20 @@ readCapturedPipe processHandle source capture =
               atomicModifyIORef'
                 (pipeCaptureChunks capture)
                 (\chunks -> (chunk : chunks, ()))
-              go
+              go captureFastPullMicros
             else do
               exited <- isJust <$> getProcessExitCode processHandle
               if exited
                 then pure ()
-                else threadDelay capturePollMicros >> go
+                else do
+                  threadDelay delay
+                  go (min capturePollMicros (delay * 2))
 
 captureChunkBytes :: Int
 captureChunkBytes = 32768
+
+captureFastPullMicros :: Int
+captureFastPullMicros = 1000
 
 capturePollMicros :: Int
 capturePollMicros = 20000
