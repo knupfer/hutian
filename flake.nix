@@ -1,7 +1,7 @@
 {
   description = "A rootless gVisor sandbox with a Haskell shell and configurable Nix closure";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
   outputs =
     { self, nixpkgs }:
