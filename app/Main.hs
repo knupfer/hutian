@@ -2,6 +2,7 @@
 -- the interactive shell; any other invocation runs one batch turn.
 module Main (main) where
 
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
 import Control.Exception (finally)
 import Control.Monad (when)
 import qualified Data.ByteString as BS
@@ -29,7 +30,8 @@ import Hutian.Interrupt
   , installInterruptHandler
   , newInterruptFlag
   )
-import Hutian.Jobs.Runtime (withJobRuntime)
+import Hutian.Jobs (Job, jobFinishedLine)
+import Hutian.Jobs.Runtime (withNotifyingJobRuntime)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Llm
   ( LaunchSettings (..)
@@ -39,7 +41,7 @@ import Hutian.Llm
   , loadLlmLaunch
   )
 import Hutian.Mcp (newMcpSessionCache)
-import Hutian.Output (interactiveOutput, silentOutput)
+import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
 import Hutian.Render (trailingNewline)
 import Hutian.Session
   ( Session (..)
@@ -97,6 +99,10 @@ main = do
         installInterruptHandler interruptFlag
         mcpSessions <- newMcpSessionCache
         toolCatalogs <- newToolCatalogCache
+        notices <- newMVar []
+        let notifyJob job = do
+              recordTranscriptMaybe transcript (TranscriptJobFinished job)
+              modifyMVar_ notices (\pending -> pure (job : pending))
         directory <- jobDirectory
         let withEnvironment jobs = do
               let env =
@@ -112,15 +118,19 @@ main = do
                           if interactive then interactiveOutput else silentOutput
                       }
               if interactive
-                then runInteractive env
+                then runInteractive env notices
                 else runBatch env promptWords
-        withJobRuntime directory workingDirectory withEnvironment
+        withNotifyingJobRuntime
+          directory
+          workingDirectory
+          notifyJob
+          withEnvironment
           `finally` finishTranscript
 
 -- | The normal two-mode shell. Only used when stdin and stdout are terminals
 -- and no prompt argument was given.
-runInteractive :: RuntimeEnv -> IO ()
-runInteractive env = do
+runInteractive :: RuntimeEnv -> MVar [Job] -> IO ()
+runInteractive env notices = do
   let settings = envSettings env
   commands <- executableCommands
   let session =
@@ -138,7 +148,7 @@ runInteractive env = do
       MainContext
       (toolDefinitionsText (settingTools settings))
   runSession
-    (sessionEffects env commands)
+    (sessionEffects env commands notices)
     session
     `finally` resetTerminal
 
@@ -187,15 +197,24 @@ batchUsage =
 
 -- | The interactive loop's effects, bound to the real terminal, job runtime,
 -- and model client.
-sessionEffects :: RuntimeEnv -> [String] -> SessionEffects
-sessionEffects env commands =
+sessionEffects :: RuntimeEnv -> [String] -> MVar [Job] -> SessionEffects
+sessionEffects env commands notices =
   SessionEffects
-    { sessionPrompt = promptForInput (envWorkingDirectory env) commands
+    { sessionNotices = drainJobNotices (envOutput env) notices
+    , sessionPrompt = promptForInput (envWorkingDirectory env) commands
     , sessionClearInterrupt = clearInterrupt (envInterrupt env)
     , sessionRunInput = runInput env
     , sessionSnapshot =
         recordTranscriptMaybe (envTranscript env) . TranscriptConversationSnapshot
     }
+
+-- | Show the jobs that finished since the last prompt. Notices are queued by
+-- the job waiter threads and printed only between prompts, so they never
+-- interrupt a prompt or a streamed answer.
+drainJobNotices :: Output -> MVar [Job] -> IO ()
+drainJobNotices output notices = do
+  pending <- modifyMVar notices (\jobs -> pure ([], reverse jobs))
+  mapM_ (outputPresent output . PresentGrayLine . jobFinishedLine) pending
 
 -- | Keep job logs under the session's runtime directory when one is
 -- configured, matching the relay's socket convention.

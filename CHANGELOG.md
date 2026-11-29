@@ -58,6 +58,15 @@ All notable changes to Hutian are documented here. The format follows
   server no longer delays the others at startup or in a subagent.
 - A subagent or result handler discovers its MCP tools once per session and
   reuses the catalog, instead of initializing every server again on each call.
+- `job_output` accepts `wait_seconds` to wait up to 30 seconds for a running
+  job to finish before reading its log.
+- `job_kill` now also stops children left in a job's process group after its
+  shell exited, and session shutdown signals every recorded group.
+- A finished background job is announced between prompts and recorded as a
+  `job.finished` transcript event.
+- Job logs now live in a per-session directory, so ids that restart at 1 cannot
+  mix with an earlier session's logs, and a finished log is trimmed to its last
+  1 MiB.
 - **Breaking:** positional arguments after the options are now the first user
   message for batch mode, not a command run in the sandbox. Use the model's
   shell tool, or an interactive term-mode command, to run a command. A bare

@@ -1,6 +1,7 @@
 module JobsSpec (tests) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.List (find)
 import Hutian.Jobs
 import Hutian.Jobs.Runtime
@@ -10,8 +11,10 @@ import Hutian.Jobs.Runtime
   , readJobOutput
   , startJob
   , withJobRuntime
+  , withNotifyingJobRuntime
   )
 import Hutian.Render (grayForeground, grayOutputText, reset)
+import System.Directory (doesDirectoryExist, getFileSize)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import Test.Tasty
@@ -50,6 +53,9 @@ pureTests =
         jobSummaryLine finishedJob @?= "job 1  signal 15  sleep 10"
     , testCase "a start line is a single compact notice" $
         jobStartedLine runningJob @?= "job 1 started"
+    , testCase "a finished line reports the outcome" $ do
+        jobFinishedLine runningJob @?= "job 1 running"
+        jobFinishedLine finishedJob @?= "job 1 signal 15"
     , testCase "a styled start line keeps only the job text" $ do
         let styled = grayOutputText True (jobStartedLine runningJob)
         styled @?= grayForeground ++ "job 1 started" ++ reset
@@ -74,11 +80,23 @@ pureTests =
           @?= "[output truncated; showing the most recent lines]\nhello\n"
     , testCase "a kill result distinguishes stopped, finished, and stubborn jobs" $ do
         jobKillResult JobAlreadyFinished finishedJob @?= "job 1 already finished: signal 15"
+        jobKillResult JobGroupStopped finishedJob
+          @?= "job 1 already finished: signal 15; stopped its remaining processes"
+        jobKillResult JobGroupSurvived finishedJob
+          @?= "job 1 already finished: signal 15; its remaining processes are still running"
         jobKillResult JobWasRunning finishedJob @?= "job 1 stopped: signal 15"
         jobKillResult JobWasRunning runningJob @?= "job 1 is still running"
     , testCase "output defaults and limits are stable" $ do
         lineCountValue defaultJobOutputLines @?= 50
         maxJobOutputLines @?= 500
+        waitSecondsValue defaultJobWaitSeconds @?= 0
+        maxJobWaitSeconds @?= 30
+    , testCase "job waits are clamped to the supported range" $ do
+        waitSecondsValue (waitSeconds (-1)) @?= 0
+        waitSecondsValue (waitSeconds 0) @?= 0
+        waitSecondsValue (waitSeconds 5) @?= 5
+        waitSecondsValue (waitSeconds maxJobWaitSeconds) @?= maxJobWaitSeconds
+        waitSecondsValue (waitSeconds (maxJobWaitSeconds + 1)) @?= maxJobWaitSeconds
     ]
 
 runtimeTests :: TestTree
@@ -93,7 +111,7 @@ runtimeTests =
             awaitFinished runtime (jobId job)
             current <- findJob runtime (jobId job)
             jobStatus current @?= JobExited 0
-            output <- readJobOutput runtime (jobId job) (lineCount 10)
+            output <- readJobOutput runtime (jobId job) (lineCount 10) defaultJobWaitSeconds
             case output of
               Left message -> assertFailure message
               Right (_, text, truncated) -> do
@@ -114,12 +132,61 @@ runtimeTests =
             started <- startJob runtime "printf 'a\\nb\\nc\\n'"
             job <- startedJob started
             awaitFinished runtime (jobId job)
-            output <- readJobOutput runtime (jobId job) (lineCount 1)
+            output <- readJobOutput runtime (jobId job) (lineCount 1) defaultJobWaitSeconds
             case output of
               Left message -> assertFailure message
               Right (_, text, truncated) -> do
                 text @?= "c\n"
                 truncated @?= OutputTruncated
+    , testCase "an output read can wait for the job to finish" $
+        withTemporaryDirectory "hutian-jobs" $ \directory ->
+          withJobRuntime directory directory $ \runtime -> do
+            started <- startJob runtime "sleep 0.1; printf done"
+            job <- startedJob started
+            output <-
+              readJobOutput runtime (jobId job) (lineCount 10) (waitSeconds 2)
+            case output of
+              Left message -> assertFailure message
+              Right (finished, text, truncated) -> do
+                jobStatus finished @?= JobExited 0
+                text @?= "done\n"
+                truncated @?= OutputComplete
+    , testCase "a finished log is trimmed to its tail" $
+        withTemporaryDirectory "hutian-jobs" $ \directory -> do
+          finished <- newEmptyMVar
+          withNotifyingJobRuntime
+            directory
+            directory
+            (\_ -> putMVar finished ())
+            $ \runtime -> do
+              started <-
+                startJob runtime "dd if=/dev/zero bs=1024 count=1200 2>/dev/null"
+              job <- startedJob started
+              takeMVar finished
+              size <- getFileSize (jobLogPath job)
+              assertBool
+                ("log should be capped, was " ++ show size)
+                (size <= 1024 * 1024)
+    , testCase "shutdown stops a group left by an exited shell" $
+        withTemporaryDirectory "hutian-jobs" $ \directory -> do
+          withJobRuntime directory directory $ \runtime -> do
+            started <- startJob runtime "sleep 30 & echo $! > child.pid"
+            job <- startedJob started
+            awaitFinished runtime (jobId job)
+          child <- readFile (directory </> "child.pid")
+          let pid = filter (/= '\n') child
+          alive <- doesDirectoryExist ("/proc" </> pid)
+          assertBool ("leftover process " ++ pid ++ " survived") (not alive)
+    , testCase "killing an exited shell stops its remaining process group" $
+        withTemporaryDirectory "hutian-jobs" $ \directory ->
+          withJobRuntime directory directory $ \runtime -> do
+            started <- startJob runtime "sleep 30 &"
+            job <- startedJob started
+            awaitFinished runtime (jobId job)
+            result <- killJob runtime (jobId job)
+            case result of
+              Left message -> assertFailure message
+              Right (_, activity) -> activity @?= JobGroupStopped
     , testCase "killing a stopped job escalates to SIGKILL" $
         withTemporaryDirectory "hutian-jobs" $ \directory ->
           withJobRuntime directory directory $ \runtime -> do

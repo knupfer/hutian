@@ -505,7 +505,8 @@ runToolCallWithPlan runtime conversation call plan = do
       case action of
         RunShell mode command -> runPlanned mode command
         ListJobs -> runJobsTool
-        ReadJobOutput target requestedLines -> runJobOutputTool target requestedLines
+        ReadJobOutput target requestedLines requestedWait ->
+          runJobOutputTool target requestedLines requestedWait
         KillJob target -> runJobKillTool target
         FetchUrl url -> runWebfetchTool url
         RunSubagent agent prompt -> runSubagentTool agent prompt
@@ -538,10 +539,10 @@ runToolCallWithPlan runtime conversation call plan = do
       when showOutputBody (present (PresentJobList current))
       finishRaw (jobListResult current)
 
-    runJobOutputTool target requestedLines = do
+    runJobOutputTool target requestedLines requestedWait = do
       present (PresentToolLabel context "job_output")
       present (PresentResultLabel context "job_output" ToolOutput)
-      result <- readJobOutput jobs target requestedLines
+      result <- readJobOutput jobs target requestedLines requestedWait
       case result of
         Left message -> finishError message
         Right (job, output', truncation) -> do

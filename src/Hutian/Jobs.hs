@@ -13,6 +13,7 @@ module Hutian.Jobs
   , jobSummaryLine
   , jobStartedLine
   , jobListResult
+  , jobFinishedLine
   , Truncation (..)
   , jobOutputResult
   , jobOutputBlock
@@ -23,6 +24,11 @@ module Hutian.Jobs
   , lineCountValue
   , defaultJobOutputLines
   , maxJobOutputLines
+  , WaitSeconds
+  , waitSeconds
+  , waitSecondsValue
+  , defaultJobWaitSeconds
+  , maxJobWaitSeconds
   ) where
 
 import Data.List (intercalate, isSuffixOf)
@@ -110,6 +116,11 @@ jobSummaryLine job =
 jobStartedLine :: Job -> String
 jobStartedLine job = "job " ++ jobIdText (jobId job) ++ " started"
 
+-- | The line shown when a job's shell exits, used between prompts.
+jobFinishedLine :: Job -> String
+jobFinishedLine job =
+  "job " ++ jobIdText (jobId job) ++ " " ++ jobStatusText (jobStatus job)
+
 jobListResult :: [Job] -> String
 jobListResult [] = "no background jobs"
 jobListResult jobs = intercalate "\n" (map jobSummaryLine jobs)
@@ -147,9 +158,12 @@ jobOutputBlock output truncation =
 jobOutputTruncationNote :: String
 jobOutputTruncationNote = "[output truncated; showing the most recent lines]"
 
--- | Whether the job was still running when a stop request arrived.
+-- | Whether the job was still running when a stop request arrived, whether only
+-- its leftover process group was still alive, or whether nothing was left.
 data JobActivity
   = JobWasRunning
+  | JobGroupStopped
+  | JobGroupSurvived
   | JobAlreadyFinished
   deriving stock (Eq, Show)
 
@@ -158,6 +172,10 @@ jobKillResult :: JobActivity -> Job -> String
 jobKillResult activity job =
   case activity of
     JobAlreadyFinished -> alreadyFinished
+    JobGroupStopped ->
+      alreadyFinished ++ "; stopped its remaining processes"
+    JobGroupSurvived ->
+      alreadyFinished ++ "; its remaining processes are still running"
     JobWasRunning
       | JobRunning <- jobStatus job -> "job " ++ jobIdText (jobId job) ++ " is still running"
       | otherwise -> "job " ++ jobIdText (jobId job) ++ " stopped: " ++ jobStatusText (jobStatus job)
@@ -190,6 +208,21 @@ defaultJobOutputLines = LineCount 50
 {-@ maxJobOutputLines :: {v:Int | v == 500} @-}
 maxJobOutputLines :: Int
 maxJobOutputLines = 500
+
+-- | A bounded, non-negative wait before reading a job log. Zero means do not
+-- wait for a running job.
+newtype WaitSeconds = WaitSeconds {waitSecondsValue :: Int}
+  deriving stock (Eq, Ord, Show)
+
+-- | Clamp a requested wait into the supported range.
+waitSeconds :: Int -> WaitSeconds
+waitSeconds = WaitSeconds . max 0 . min maxJobWaitSeconds
+
+defaultJobWaitSeconds :: WaitSeconds
+defaultJobWaitSeconds = WaitSeconds 0
+
+maxJobWaitSeconds :: Int
+maxJobWaitSeconds = 30
 
 -- | Keep a multi-line command from breaking the one-line job presentation.
 {-@ singleLine :: command:String -> {v:String | len v == len command} @-}

@@ -36,11 +36,15 @@ import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( JobId
   , LineCount
+  , WaitSeconds
   , defaultJobOutputLines
+  , defaultJobWaitSeconds
   , jobIdFromInt
   , lineCount
   , lineCountValue
   , maxJobOutputLines
+  , maxJobWaitSeconds
+  , waitSeconds
   )
 import Hutian.Mcp.Protocol (mcpToolDefinition, mcpToolFunctionName, sanitizeName)
 import Hutian.Policy (ToolPolicy (..), toolPolicyAdvertised)
@@ -94,7 +98,7 @@ data ToolRef
 data ToolAction
   = RunShell CommandMode String
   | ListJobs
-  | ReadJobOutput JobId LineCount
+  | ReadJobOutput JobId LineCount WaitSeconds
   | KillJob JobId
   | FetchUrl String
   | RunSubagent SubagentConfig String
@@ -211,12 +215,14 @@ shellDescription =
 backgroundDescription :: String
 backgroundDescription =
   "Start a shell command in the background with /bin/sh -c and return a job id "
-    ++ "immediately. stdout and stderr are appended to the job's log. "
+    ++ "immediately. stdin is closed; stdout and stderr go to the job's log. "
     ++ "Use jobs to list jobs, job_output to read a log, and job_kill to stop a "
     ++ "job. The command runs in its own process group and in a fresh shell; it "
     ++ "keeps running until it exits or is stopped, and is stopped when the shell "
-    ++ "exits. Use this for servers, watchers, and long builds that should not "
-    ++ "block the turn."
+    ++ "exits. A job's lifetime tracks its shell, so a command that backgrounds "
+    ++ "children and exits can leave them running until job_kill stops the group. "
+    ++ "Use this for servers, watchers, and long builds that should not block the "
+    ++ "turn."
 
 jobsTool :: Value
 jobsTool =
@@ -236,6 +242,9 @@ jobOutputTool =
         ++ show (lineCountValue defaultJobOutputLines)
         ++ " and is capped at "
         ++ show maxJobOutputLines
+        ++ ". The optional wait_seconds argument waits up to that many seconds "
+        ++ "for a running job to finish first, capped at "
+        ++ show maxJobWaitSeconds
         ++ "."
     )
     ( object
@@ -244,6 +253,8 @@ jobOutputTool =
             object
               [ "job_id" .= integerProperty "The background job id."
               , "lines" .= integerProperty "How many trailing lines to read."
+              , "wait_seconds"
+                  .= integerProperty "Seconds to wait for a running job before reading."
               ]
         , "required" .= ["job_id" :: String]
         ]
@@ -254,7 +265,9 @@ jobKillTool =
   functionTool
     "job_kill"
     ( "Stop a background job by sending SIGTERM to its process group, then "
-        ++ "SIGKILL if it does not exit."
+        ++ "SIGKILL if it does not exit. A job whose shell already exited is "
+        ++ "reported as finished, and any children left in its process group are "
+        ++ "stopped too."
     )
     ( object
         [ "type" .= ("object" :: String)
@@ -435,7 +448,10 @@ decodeToolAction ref call =
         BuiltinJobs -> Right ListJobs
         BuiltinJobOutput -> do
           arguments <- argumentsObject call
-          ReadJobOutput <$> jobIdFrom arguments <*> linesFrom arguments
+          ReadJobOutput
+            <$> jobIdFrom arguments
+            <*> linesFrom arguments
+            <*> waitSecondsFrom arguments
         BuiltinJobKill -> KillJob <$> (argumentsObject call >>= jobIdFrom)
         BuiltinWebfetch -> FetchUrl <$> (stringArgument "url" call >>= webUrl)
     SubagentRef agent -> do
@@ -529,3 +545,12 @@ linesFrom arguments =
       case (Aeson.fromJSON value :: Result Int) of
         Success requested -> Right (lineCount requested)
         _ -> Left "lines must be an integer"
+
+waitSecondsFrom :: KeyMap Value -> Either String WaitSeconds
+waitSecondsFrom arguments =
+  case KeyMap.lookup "wait_seconds" arguments of
+    Nothing -> Right defaultJobWaitSeconds
+    Just value ->
+      case (Aeson.fromJSON value :: Result Int) of
+        Success requested -> Right (waitSeconds requested)
+        _ -> Left "wait_seconds must be an integer"

@@ -28,7 +28,9 @@ data Session = Session
 
 -- | The terminal and model work one loop iteration performs.
 data SessionEffects = SessionEffects
-  { -- | Read one input, returning the mode and buffers for the next prompt.
+  { -- | Show any notices that arrived while a turn or the prompt was active.
+    sessionNotices :: IO ()
+  , -- | Read one input, returning the mode and buffers for the next prompt.
     sessionPrompt :: InputMode -> History -> PromptBuffers -> IO (InputMode, Maybe String, PromptBuffers)
   , -- | Clear a previous interrupt before running the input.
     sessionClearInterrupt :: IO ()
@@ -47,11 +49,15 @@ runSession :: SessionEffects -> Session -> IO ()
 runSession effects = loop False
   where
     loop snapshotted session = do
+      sessionNotices effects
       (nextMode, input, nextBuffers) <-
         sessionPrompt effects
           (sessionMode session)
           (sessionHistory session)
           (sessionBuffers session)
+      -- A job may have finished while the prompt was open, so show those
+      -- notices before the next turn starts.
+      sessionNotices effects
       let prompted =
             session
               { sessionMode = nextMode

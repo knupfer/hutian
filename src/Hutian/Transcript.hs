@@ -28,6 +28,7 @@ import Hutian.Conversation
   , ToolCall (..)
   )
 import Hutian.Editor (InputMode (..))
+import Hutian.Jobs (Job (..), jobIdText, jobStatusText)
 import Hutian.Render (ToolApproval (..))
 import System.FilePath
   ( hasTrailingPathSeparator
@@ -73,6 +74,7 @@ data TranscriptEvent
   | TranscriptToolResult TurnContext ToolResult
   | TranscriptDiagnostic String
   | TranscriptInterrupted TurnContext
+  | TranscriptJobFinished Job
   | TranscriptConversationSnapshot Conversation
   deriving stock (Eq, Show)
 
@@ -139,6 +141,7 @@ eventType event =
     TranscriptToolResult {} -> "tool.result"
     TranscriptDiagnostic {} -> "diagnostic"
     TranscriptInterrupted {} -> "interrupted"
+    TranscriptJobFinished {} -> "job.finished"
     TranscriptConversationSnapshot {} -> "conversation.snapshot"
 
 eventFields :: TranscriptEvent -> [(Key, Value)]
@@ -181,6 +184,11 @@ eventFields event =
       ]
     TranscriptDiagnostic text -> ["text" .= text]
     TranscriptInterrupted context -> ["context" .= contextName context]
+    TranscriptJobFinished job ->
+      [ "id" .= jobIdText (jobId job)
+      , "status" .= jobStatusText (jobStatus job)
+      , "command" .= jobCommand job
+      ]
     TranscriptConversationSnapshot conversation ->
       ["conversation" .= map conversationEntryJSON conversation]
 
@@ -220,6 +228,12 @@ renderTranscriptEvent at event =
       | otherwise -> "\n" ++ blockquote text
     TranscriptInterrupted context ->
       "\n> " ++ contextLabel context "interrupted" ++ ".\n"
+    TranscriptJobFinished job ->
+      "\n> job "
+        ++ jobIdText (jobId job)
+        ++ " "
+        ++ jobStatusText (jobStatus job)
+        ++ ".\n"
     TranscriptConversationSnapshot _ -> ""
 
 -- | One labelled Markdown block.

@@ -209,10 +209,14 @@ In `"ask"` mode an `approve` prompt appears with `[y] Yes` and `[n] No`; only
 `y`/`n` decide, and `Ctrl+C` aborts the turn. Shell output appears under a dimmed
 `shell.output` line and tool output under `<tool>.output`.
 
-Background jobs (`shell_background`) return a job id immediately. `jobs` lists
-them, `job_output` prints the end of a log (50 lines by default, at most 500),
-and `job_kill` stops the process group. Up to eight run at once; exiting the
-shell stops any still running. Job output uses the same `<tool>.output` layout.
+Background jobs (`shell_background`) return a job id immediately; stdin is
+closed and stdout/stderr go to a per-job log. `jobs` lists them, `job_output`
+prints the end of a log (50 lines by default, at most 500) and can wait up to 30
+seconds for a running job to finish first, and `job_kill` stops the process
+group, including children left behind by an exited shell. Finished jobs are
+announced between prompts and recorded in the transcript. Up to eight run at
+once; exiting the shell stops any still running. Job output uses the same
+`<tool>.output` layout.
 
 ## Configuration
 

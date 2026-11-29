@@ -29,8 +29,11 @@ import Hutian.Conversation
   )
 import Hutian.Jobs
   ( defaultJobOutputLines
+  , defaultJobWaitSeconds
   , lineCount
   , maxJobOutputLines
+  , maxJobWaitSeconds
+  , waitSeconds
   )
 import Hutian.Jobs.Runtime (JobRuntime, withJobRuntime)
 import Hutian.Json (jsonText)
@@ -92,14 +95,14 @@ tests =
     , testCase "job reads run without approval and kill asks in ask mode" $ do
         planTool ToolAsk jobsCall @?= PlanExecute RunNow ListJobs
         planTool ToolAsk (jobOutputCall 2 "{\"job_id\":2}")
-          @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) defaultJobOutputLines)
+          @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) defaultJobOutputLines defaultJobWaitSeconds)
         planTool ToolAsk (jobKillCall 3 "{\"job_id\":3}")
           @?= PlanExecute AskUser (KillJob (testJobId 3))
     , testCase "job output accepts an explicit line count" $
         planTool
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"lines\":20}")
-          @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) (lineCount 20))
+          @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) (lineCount 20) defaultJobWaitSeconds)
     , testCase "job ids must be positive integers" $ do
         planTool ToolAllow (jobOutputCall 0 "{\"job_id\":0}")
           @?= PlanRefuse "tool error: job_id must be a positive integer"
@@ -110,15 +113,38 @@ tests =
     , testCase "a missing job id is refused" $
         planTool ToolAllow (jobKillCall 1 "{}")
           @?= PlanRefuse "tool error: missing integer argument: job_id"
+    , testCase "job output accepts an explicit wait" $ do
+        planTool
+          ToolAllow
+          (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":5}")
+          @?= PlanExecute
+            RunNow
+            (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds 5))
+        planTool
+          ToolAllow
+          (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":-1}")
+          @?= PlanExecute
+            RunNow
+            (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds 0))
+        planTool
+          ToolAllow
+          (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":99}")
+          @?= PlanExecute
+            RunNow
+            (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds maxJobWaitSeconds))
+        planTool
+          ToolAllow
+          (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":\"5\"}")
+          @?= PlanRefuse "tool error: wait_seconds must be an integer"
     , testCase "job output line counts are clamped" $ do
         planTool
           ToolAllow
           (jobOutputCall 1 "{\"job_id\":1,\"lines\":0}")
-          @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount 0))
+          @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount 0) defaultJobWaitSeconds)
         planTool
           ToolAllow
           (jobOutputCall 1 ("{\"job_id\":1,\"lines\":" ++ show (maxJobOutputLines + 1) ++ "}"))
-          @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount maxJobOutputLines))
+          @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount maxJobOutputLines) defaultJobWaitSeconds)
     , testCase "a non-integer line count is refused" $
         planTool
           ToolAllow

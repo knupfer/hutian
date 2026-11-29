@@ -40,6 +40,18 @@ tests =
           )
           initialSession
         readIORef prompts >>= (@?= 1)
+    , testCase "notices are shown before and after each prompt" $ do
+        trace <- newIORef ([] :: [String])
+        runSession
+          ( noEffects
+              { sessionNotices = modifyIORef' trace (++ ["notices"])
+              , sessionPrompt = \_ _ _ -> do
+                  modifyIORef' trace (++ ["prompt"])
+                  pure (LlmInput, Nothing, initialPromptBuffers)
+              }
+          )
+          initialSession
+        readIORef trace >>= (@?= ["notices", "prompt", "notices"])
     , testCase "an empty session is snapshotted on exit" $ do
         snapshots <- newIORef ([] :: [Conversation])
         runSession
@@ -168,7 +180,8 @@ initialSession =
 noEffects :: SessionEffects
 noEffects =
   SessionEffects
-    { sessionPrompt = \_ _ _ -> assertFailure "prompt must not run"
+    { sessionNotices = pure ()
+    , sessionPrompt = \_ _ _ -> assertFailure "prompt must not run"
     , sessionClearInterrupt = assertFailure "interrupt must not be cleared"
     , sessionRunInput = \_ _ _ -> assertFailure "input must not run"
     , sessionSnapshot = \_ -> pure ()

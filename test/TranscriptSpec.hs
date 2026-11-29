@@ -14,6 +14,7 @@ import Hutian.Conversation
   , ToolCall (..)
   )
 import Hutian.Editor (InputMode (..))
+import Hutian.Jobs (Job (..), JobStatus (..))
 import Hutian.Render (ToolApproval (..))
 import Hutian.Transcript
   ( SessionInfo (..)
@@ -34,7 +35,7 @@ import Hutian.Transcript.Recorder
 import System.FilePath ((</>))
 import Test.Tasty
 import Test.Tasty.HUnit
-import TestSupport (withTemporaryDirectory)
+import TestSupport (testJobId, withTemporaryDirectory)
 
 tests :: TestTree
 tests =
@@ -136,6 +137,10 @@ tests =
             )
           , (TranscriptDiagnostic "warning", "diagnostic")
           , (TranscriptInterrupted MainContext, "interrupted")
+          , ( TranscriptJobFinished
+                (Job (testJobId 1) "sleep 10" (Just 1234) "/tmp/1.log" (JobExited 0))
+            , "job.finished"
+            )
           , (TranscriptConversationSnapshot [UserEntry "hi"], "conversation.snapshot")
           ]
           $ \(event, expectedType) ->
