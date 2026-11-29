@@ -50,6 +50,10 @@ All notable changes to Hutian are documented here. The format follows
   suppresses the rest of the batch's output, while calls that already started
   still finish and return their results. The system prompt states that
   dependent calls must go in separate messages.
+- MCP tool calls to the same server now run concurrently instead of queueing
+  behind a per-server lock. They share the cached session, and only an expired
+  session refresh is serialized, so simultaneous calls share one replacement
+  session instead of initializing several.
 - **Breaking:** positional arguments after the options are now the first user
   message for batch mode, not a command run in the sandbox. Use the model's
   shell tool, or an interactive term-mode command, to run a command. A bare

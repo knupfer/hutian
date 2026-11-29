@@ -264,7 +264,7 @@ tests =
             [server]
         discovered @?= [McpServer server [] Nothing]
         readIORef logs >>= (@?= [])
-    , testCase "same-turn MCP calls to one server are serialized" $
+    , testCase "same-turn MCP calls to one server run concurrently" $
         withConcurrentMcpUpstream $ \port _ maxActive -> do
           let server =
                 McpServerConfig
@@ -277,7 +277,7 @@ tests =
           case discovered of
             [_] -> do
               writeIORef maxActive 0
-              withTemporaryDirectory "hutian-mcp-batch" $ \directory ->
+              withTemporaryDirectory "hutian-mcp-concurrent" $ \directory ->
                 withJobRuntime directory directory $ \jobs -> do
                   mcpSessions <- newMcpSessionCache
                   let runtime =
@@ -316,9 +316,9 @@ tests =
                           ( "Found results" `isInfixOf` first
                               && "Found results" `isInfixOf` second
                           )
-                    _ -> assertFailure "MCP batch test did not record both results"
+                    _ -> assertFailure "MCP concurrency test did not record both results"
             _ -> assertFailure "MCP discovery did not return one server"
-          readIORef maxActive >>= (@?= 1)
+          readIORef maxActive >>= (@?= 2)
     ]
 
 -- * Fake MCP server

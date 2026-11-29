@@ -2,7 +2,8 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | HTTP client for remote MCP servers. Discovery happens before a model turn;
--- tool calls use the session id from that handshake.
+-- tool calls use the session id from that handshake. Calls to one server share
+-- that session and may run concurrently; only a session refresh is serialized.
 module Hutian.Mcp
   ( discoverMcpServers
   , McpSessionCache
@@ -176,8 +177,9 @@ reportDuplicate report config tool =
 
 -- | The latest session id for each server URL, plus one lock per URL. A server
 -- may close an idle session, so recovery replaces the stale id for every later
--- call instead of re-initializing on each tool call. The per-server lock keeps
--- concurrent same-turn calls from using one session at the same time.
+-- call instead of re-initializing on each tool call. Tool calls run
+-- concurrently; the per-server lock only makes one refresh single-flight, so
+-- waiters share the replacement session instead of initializing again.
 data McpSessionCache = McpSessionCache
   { cacheSessions :: MVar (Map.Map String (Maybe McpSessionId))
   , cacheLocks :: MVar (Map.Map String (MVar ()))
@@ -204,6 +206,8 @@ storeMcpSession :: McpSessionCache -> McpServer -> Maybe McpSessionId -> IO ()
 storeMcpSession cache server session =
   modifyMVar_ (cacheSessions cache) (pure . Map.insert (sessionKey server) session)
 
+-- | Run an action under the server's refresh lock. Tool calls do not take this
+-- lock; it only makes concurrent session refreshes single-flight.
 withServerLock :: McpSessionCache -> McpServer -> IO a -> IO a
 withServerLock cache server action = do
   lock <-
@@ -228,33 +232,34 @@ callMcpTool server tool arguments = do
 -- | Call one discovered MCP tool and format its content as tool output. A
 -- Streamable HTTP server answers 404 after it closes an idle session; in that
 -- case a new handshake replaces the cached session and the call is retried once.
+-- Calls to the same server run concurrently; only the session refresh is
+-- serialized, so every caller that noticed the same stale session shares one
+-- replacement.
 callMcpToolWithSessions
   :: McpSessionCache
   -> McpServer
   -> McpTool
   -> Value
   -> IO (Either McpError String)
-callMcpToolWithSessions cache server tool arguments =
-  withServerLock cache server $ do
-    manager <- newManager tlsManagerSettings
-    session <- lookupMcpSession cache server
-    first <- postMcp manager config session 1 request
-    case first of
-      Left failure
-        | Just _ <- session
-        , expiredSession failure -> do
-            refreshed <- initializeServer manager config
-            case refreshed of
-              Left _ -> pure (Left failure)
-              Right newSession -> do
-                storeMcpSession cache server newSession
-                retried <- postMcp manager config newSession 1 request
-                case retried of
-                  Left retryFailure -> pure (Left retryFailure)
-                  Right (session', value) ->
-                    finish (session' <|> newSession) value
-      Left failure -> pure (Left failure)
-      Right (session', value) -> finish (session' <|> session) value
+callMcpToolWithSessions cache server tool arguments = do
+  manager <- newManager tlsManagerSettings
+  session <- lookupMcpSession cache server
+  first <- postMcp manager config session 1 request
+  case first of
+    Left failure
+      | Just stale <- session
+      , expiredSession failure -> do
+          refreshed <- refreshMcpSession cache manager server stale
+          case refreshed of
+            Left _ -> pure (Left failure)
+            Right newSession -> do
+              retried <- postMcp manager config newSession 1 request
+              case retried of
+                Left retryFailure -> pure (Left retryFailure)
+                Right (session', value) ->
+                  finish (session' <|> newSession) value
+    Left failure -> pure (Left failure)
+    Right (session', value) -> finish (session' <|> session) value
   where
     config = mcpServerConfig server
     request = mcpCallToolRequest 1 (mcpToolName tool) arguments
@@ -267,6 +272,28 @@ callMcpToolWithSessions cache server tool arguments =
     -- session when a request that carried a session id gets 404 Not Found.
     expiredSession (McpHttpError 404 _) = True
     expiredSession _ = False
+
+-- | Replace an expired session. The per-server lock makes the refresh
+-- single-flight: a call that waited for another refresh reuses the session that
+-- refresh stored instead of initializing a second one.
+refreshMcpSession
+  :: McpSessionCache
+  -> Manager
+  -> McpServer
+  -> McpSessionId
+  -> IO (Either McpError (Maybe McpSessionId))
+refreshMcpSession cache manager server stale =
+  withServerLock cache server $ do
+    current <- lookupMcpSession cache server
+    if current /= Just stale
+      then pure (Right current)
+      else do
+        refreshed <- initializeServer manager (mcpServerConfig server)
+        case refreshed of
+          Left failure -> pure (Left failure)
+          Right newSession -> do
+            storeMcpSession cache server newSession
+            pure (Right newSession)
 
 -- * HTTP transport
 
