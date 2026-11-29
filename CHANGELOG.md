@@ -40,6 +40,11 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Shell, webfetch, and MCP tool results are now capped at the mandatory
+  `output.maxToolResultBytes` setting (default 8192). A capped result keeps the
+  first quarter and last three quarters of the budget and carries a marker
+  naming a private file under the session job directory that holds the complete
+  output.
 - Tool calls in one assistant message run concurrently, but their presentation
   is serialized in request order: each call's prompts, output, and result
   appear as if the calls ran one after another while the later calls queue

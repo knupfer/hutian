@@ -5,6 +5,7 @@
 -- text live in "Hutian.Jobs".
 module Hutian.Jobs.Runtime
   ( JobRuntime
+  , jobSessionDirectory
   , withJobRuntime
   , withNotifyingJobRuntime
   , startJob
@@ -87,6 +88,12 @@ data RuntimeJob = RuntimeJob
   { runtimeInfo :: Job
   , runtimeHandle :: ProcessHandle
   }
+
+-- | The private per-session directory that holds job logs and tool-result
+-- recordings. Product code uses it for scratch files that must stay inside the
+-- sandbox but out of the user's working directory.
+jobSessionDirectory :: JobRuntime -> FilePath
+jobSessionDirectory = runtimeDirectory
 
 -- | Create a job runtime for one shell session and stop every remaining job
 -- when the action finishes. Like the sandbox itself, jobs do not survive the

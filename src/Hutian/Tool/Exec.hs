@@ -48,6 +48,7 @@ import Hutian.Jobs
   )
 import Hutian.Jobs.Runtime
   ( JobRuntime
+  , jobSessionDirectory
   , killJob
   , listJobs
   , readJobOutput
@@ -67,7 +68,8 @@ import Hutian.Render
   , trailingNewline
   )
 import Hutian.Shell
-  ( capturedOutputText
+  ( CapturedOutput (..)
+  , capturedOutputText
   , runShellCommandCaptured
   )
 import Hutian.Tool
@@ -90,6 +92,7 @@ import Hutian.Tool.Config
   , SubagentConfig (..)
   , handlerConfigFor
   )
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes, limitResultText)
 import Hutian.Transcript
   ( ToolOutcome (..)
   , ToolResult (..)
@@ -115,6 +118,8 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeWorkingDirectory :: FilePath
   , toolRuntimeContext :: TurnContext
   , toolRuntimeVerbosity :: Verbosity
+  -- | The byte budget for one model-visible tool result.
+  , toolRuntimeMaxToolResultBytes :: Int
   -- | How calls, results, and approval questions are presented.
   , toolRuntimeOutput :: Output
   , toolRuntimeMcpSessions :: McpSessionCache
@@ -138,6 +143,7 @@ runToolCalls jobs workingDirectory policy conversation calls = do
       , toolRuntimeWorkingDirectory = workingDirectory
       , toolRuntimeContext = MainContext
       , toolRuntimeVerbosity = VerbosityHigh
+      , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
       , toolRuntimeOutput = interactiveOutput
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = Nothing
@@ -516,12 +522,16 @@ runToolCallWithPlan runtime conversation call plan = do
       case mode of
         Foreground -> do
           present (PresentResultLabel context (toolCallName call) ToolOutput)
-          finish
-            =<< executeShellTool
-              output
-              (outputBodyVisible toolOutput)
-              workingDirectory
-              command
+          result <- executeShellTool workingDirectory command
+          case result of
+            Left message -> finishError message
+            Right (captured, full) -> do
+              (text, truncated) <- limitResult runtime full
+              when showOutputBody $
+                if truncated
+                  then present (PresentTextBlock text)
+                  else present (PresentCapturedOutput captured)
+              finishRaw text
         Background -> do
           present (PresentResultLabel context (toolCallName call) ToolOutput)
           result <- startJob jobs command
@@ -566,7 +576,7 @@ runToolCallWithPlan runtime conversation call plan = do
       case result of
         Left message -> finishError message
         Right fetched -> do
-          let text = fetchResultText fetched
+          (text, _) <- limitResult runtime (fetchResultText fetched)
           when showOutputBody (present (PresentTextBlock text))
           finishRaw text
 
@@ -589,7 +599,8 @@ runToolCallWithPlan runtime conversation call plan = do
       case result of
         Left failure -> finishError (mcpErrorText failure)
         Right text -> do
-          let formatted = trailingNewline text
+          (formatted, _) <-
+            limitResult runtime (trailingNewline text)
           case handlerConfig of
             Nothing -> do
               present (PresentResultLabel context displayName ToolOutput)
@@ -625,17 +636,22 @@ confirmActionFor output context call action =
       outputConfirmApproval output
     _ -> pure ToolApproved
 
--- | Run a command the model is already allowed to execute and display it.
+-- | Run a command the model is already allowed to execute and return the
+-- captured streams plus the text the model sees.
 executeShellTool
-  :: Output
-  -> Bool
-  -> FilePath
+  :: FilePath
   -> String
-  -> IO (Either String String)
-executeShellTool output showOutput workingDirectory command = do
+  -> IO (Either String (CapturedOutput, String))
+executeShellTool workingDirectory command = do
   result <- runShellCommandCaptured workingDirectory command
-  case result of
-    Left message -> pure (Left message)
-    Right captured -> do
-      when showOutput (outputPresent output (PresentCapturedOutput captured))
-      pure (Right (capturedOutputText captured))
+  pure $ case result of
+    Left message -> Left message
+    Right captured -> Right (captured, capturedOutputText captured)
+
+-- | Apply the session's result budget. Large outputs are written to a private
+-- file under the job session directory.
+limitResult :: ToolRuntime -> String -> IO (String, Bool)
+limitResult runtime =
+  limitResultText
+    (jobSessionDirectory (toolRuntimeJobs runtime))
+    (toolRuntimeMaxToolResultBytes runtime)

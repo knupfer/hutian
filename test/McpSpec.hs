@@ -46,6 +46,7 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..))
 import Network.Socket
   ( Family (AF_INET)
@@ -218,6 +219,7 @@ tests =
                         , toolRuntimeWorkingDirectory = directory
                         , toolRuntimeContext = MainContext
                         , toolRuntimeVerbosity = VerbosityNormal
+                        , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
                         , toolRuntimeOutput = interactiveOutput
                         , toolRuntimeMcpSessions = mcpSessions
                         , toolRuntimeTranscript = Nothing
@@ -286,6 +288,7 @@ tests =
                           , toolRuntimeWorkingDirectory = directory
                           , toolRuntimeContext = MainContext
                           , toolRuntimeVerbosity = VerbosityHigh
+                          , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
                           , toolRuntimeOutput = silentOutput
                           , toolRuntimeMcpSessions = mcpSessions
                           , toolRuntimeTranscript = Nothing

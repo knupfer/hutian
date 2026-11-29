@@ -26,6 +26,7 @@ import qualified PolicySpec
 import qualified PromptSpec
 import qualified RelaySpec
 import qualified RenderSpec
+import qualified ResultTextSpec
 import qualified SessionSpec
 import qualified ShellSpec
 import System.Environment (getArgs, withArgs)
@@ -76,6 +77,7 @@ main = do
         , PromptSpec.tests
         , RelaySpec.tests
         , RenderSpec.tests
+        , ResultTextSpec.tests
         , SessionSpec.tests
         , ShellSpec.tests
         , ToolConfigSpec.tests

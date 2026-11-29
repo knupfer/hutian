@@ -21,6 +21,7 @@ import Data.List (isPrefixOf, isSuffixOf, nub)
 import Data.Maybe (catMaybes)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import Text.Read (readMaybe)
 import Hutian.Cli
   ( OptionKind (..)
   , OptionSpec (..)
@@ -42,6 +43,7 @@ import Hutian.Tool.Config
   , ToolConfig (..)
   , defaultToolConfig
   )
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..), verbosityFromArgument)
 
 -- | Connection settings supplied by the launcher.
@@ -63,6 +65,8 @@ data LaunchSettings = LaunchSettings
   , -- | Where to write the session transcript. The shell appends @.jsonl@ and
     -- @.md@ if the path has neither extension.
     launchTranscript :: Maybe FilePath
+  , -- | The byte budget for one model-visible tool result.
+    launchMaxToolResultBytes :: Int
   }
   deriving stock (Eq, Show)
 
@@ -158,7 +162,8 @@ parseLlmLaunchWithFiles loaded arguments = do
             verbosity
             tools
         transcript <- parseTranscriptOption options
-        pure (LaunchSettings settings transcript)
+        maxToolResultBytes <- parseMaxToolResultBytes options
+        pure (LaunchSettings settings transcript maxToolResultBytes)
       _ -> Left (missingOptionsMessage llmUsage missing)
   pure (launch, positionals)
   where
@@ -170,6 +175,21 @@ parseLlmLaunchWithFiles loaded arguments = do
         Just path -> do
           validateNonEmpty "--transcript" path
           Right (Just path)
+
+    parseMaxToolResultBytes options =
+      case optionValueFor "--max-tool-result-bytes" options of
+        Nothing -> Right defaultMaxToolResultBytes
+        Just value ->
+          case readMaybe value of
+            Just bytes
+              | bytes > 0 -> Right bytes
+            _ ->
+              Left
+                ( "invalid value for --max-tool-result-bytes: "
+                    ++ value
+                    ++ " (expected a positive integer)\n"
+                    ++ llmUsage
+                )
 
     loadedContents flag path =
       case lookup path loaded of
@@ -274,6 +294,7 @@ llmOptions =
   , modelWebfetchOption
   , subagentOption
   , transcriptOption
+  , maxToolResultOption
   ]
 
 llmUrlOption, verbosityOption, modelOption, modelFileOption :: OptionSpec
@@ -288,11 +309,12 @@ systemPromptFileOption = OptionSpec "--system-prompt-file" OptionValue "PATH" Fa
 socketOption = OptionSpec "--llama-socket" OptionValue "PATH" True
 toolsFileOption = OptionSpec "--tools-file" OptionValue "PATH" True
 
-modelShellOption, modelWebfetchOption, subagentOption, transcriptOption :: OptionSpec
+modelShellOption, modelWebfetchOption, subagentOption, transcriptOption, maxToolResultOption :: OptionSpec
 modelShellOption = OptionSpec "--model-shell" OptionValue "deny|ask|allow" True
 modelWebfetchOption = OptionSpec "--model-webfetch" OptionValue "deny|ask|allow" True
 subagentOption = OptionSpec "--subagent-file" OptionValue "PATH" True
 transcriptOption = OptionSpec "--transcript" OptionValue "PATH" True
+maxToolResultOption = OptionSpec "--max-tool-result-bytes" OptionValue "BYTES" True
 
 -- | Reject malformed URLs, empty model names, and empty socket paths; an empty
 -- system prompt is allowed.

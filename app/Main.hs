@@ -113,6 +113,7 @@ main = do
                       , envInterrupt = interruptFlag
                       , envMcpSessions = mcpSessions
                       , envToolCatalogs = toolCatalogs
+                      , envMaxToolResultBytes = launchMaxToolResultBytes launch
                       , envTranscript = transcript
                       , envOutput =
                           if interactive then interactiveOutput else silentOutput

@@ -8,6 +8,7 @@
   modelName,
   llamaUrl,
   verbosity,
+  maxToolResultBytes,
   transcript,
   writable,
   nixDaemon,
@@ -297,7 +298,13 @@ let
       # The sandbox helper mounts the relay directory read-only. The socket is
       # still connectable, but a shell command cannot unlink or replace it.
       relay_runsc_args=(--host-uds=open)
-      llm_args=(--llama-socket /run/hutian/llm.sock --verbosity ${escapeShellArg verbosity} --model-shell ${escapeShellArg tools.shell} --tools-file /run/hutian-config/tools)
+      llm_args=(
+        --llama-socket /run/hutian/llm.sock
+        --verbosity ${escapeShellArg verbosity}
+        --max-tool-result-bytes ${toString maxToolResultBytes}
+        --model-shell ${escapeShellArg tools.shell}
+        --tools-file /run/hutian-config/tools
+      )
 
       ${optionalString nixDaemon ''
         # The launcher exposes the host store in the rootfs. Mount the Nix

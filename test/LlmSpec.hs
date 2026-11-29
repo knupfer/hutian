@@ -16,6 +16,7 @@ import Hutian.Llm
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (ToolCatalog, toolCatalog)
 import Hutian.Tool.Config (AgentConfig (..), SubagentConfig (..), ToolConfig (..), defaultToolConfig)
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist, getTemporaryDirectory)
 import System.IO (hClose, hPutStr, openTempFile)
@@ -110,6 +111,38 @@ unitTests =
         case parseLlmLaunchWithFiles [] (base ++ ["--unknown"]) of
           Left message -> assertBool "unknown option should be named" ("--unknown" `isInfixOf` message)
           Right _ -> assertFailure "unknown options must still fail"
+    , testCase "parseLlmLaunchWithFiles handles the result byte budget" $ do
+        let launchWith extra =
+              parseLlmLaunchWithFiles
+                []
+                ( [ "--llama-url"
+                  , "http://example.test/v1/chat/completions"
+                  , "--verbosity"
+                  , "high"
+                  , "--model"
+                  , "m"
+                  , "--system-prompt"
+                  , ""
+                  ]
+                    ++ extra
+                )
+        case launchWith [] of
+          Right (launch, []) ->
+            launchMaxToolResultBytes launch @?= defaultMaxToolResultBytes
+          other -> assertFailure ("unexpected parse: " ++ show other)
+        case launchWith ["--max-tool-result-bytes", "4096"] of
+          Right (launch, []) -> launchMaxToolResultBytes launch @?= 4096
+          other -> assertFailure ("unexpected parse: " ++ show other)
+        mapM_
+          ( \value ->
+              case launchWith ["--max-tool-result-bytes", value] of
+                Left message ->
+                  assertBool
+                    "the option should be named"
+                    ("--max-tool-result-bytes" `isInfixOf` message)
+                Right _ -> assertFailure ("invalid budget accepted: " ++ value)
+          )
+          ["0", "-1", "many"]
     , testCase "parseLlmSettings rejects positional arguments" $
         case
             parseLlmSettings

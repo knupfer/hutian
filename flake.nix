@@ -37,6 +37,7 @@
         ];
         output = [
           "verbosity"
+          "maxToolResultBytes"
           "transcript"
         ];
         agent = [
@@ -312,6 +313,10 @@
               "high"
             ]
           ) output.verbosity;
+          maxToolResultBytes =
+            checked "output.maxToolResultBytes" "a positive integer" (
+              value: builtins.isInt value && value > 0
+            ) output.maxToolResultBytes;
           transcript = checked "output.transcript" "a boolean" builtins.isBool output.transcript;
           modelName = checked "agent.model" "a non-empty string" isNonEmptyString agent.model;
           systemPrompt = checked "agent.systemPrompt" "a string" builtins.isString agent.systemPrompt;
@@ -333,6 +338,7 @@
         };
         output = {
           verbosity = "high";
+          maxToolResultBytes = 8192;
           transcript = false;
         };
         agent = {

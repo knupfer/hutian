@@ -102,6 +102,7 @@ library
       Hutian.Tool.Catalog.Cache
       Hutian.Tool.Config
       Hutian.Tool.Exec
+      Hutian.Tool.ResultText
       Hutian.Transcript
       Hutian.Transcript.Recorder
       Hutian.Verbosity
@@ -163,6 +164,7 @@ test-suite hutian-shell-test
       PromptSpec
       RelaySpec
       RenderSpec
+      ResultTextSpec
       SessionSpec
       ShellSpec
       TestReporter

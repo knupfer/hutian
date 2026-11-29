@@ -29,6 +29,7 @@ import Hutian.Llm
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (toolCatalog)
 import Hutian.Tool.Catalog.Cache (newToolCatalogCache)
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..))
 import Hutian.Tool.Config (ToolConfig (..), defaultToolConfig)
 import Hutian.Render (dimTealForeground, grayForeground)
@@ -102,6 +103,7 @@ tests =
                     , envInterrupt = flag
                     , envMcpSessions = mcpSessions
                     , envToolCatalogs = toolCatalogs
+                    , envMaxToolResultBytes = defaultMaxToolResultBytes
                     , envTranscript = Nothing
                     , envOutput = silentOutput
                     }

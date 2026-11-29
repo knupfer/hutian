@@ -210,7 +210,8 @@ shellDescription =
     ++ "Use it to inspect files, run builds and tests, and modify the workspace. "
     ++ "Each command starts in the sandbox working directory in a fresh shell, "
     ++ "so cd and exported variables do not persist between calls; use absolute "
-    ++ "paths or combine steps such as cd dir && cmd in one command."
+    ++ "paths or combine steps such as cd dir && cmd in one command. "
+    ++ "A large result is trimmed and names a file with the complete output."
 
 backgroundDescription :: String
 backgroundDescription =
@@ -284,7 +285,8 @@ webfetchTool =
     "webfetch"
     ( "Fetch an http or https URL and return its response body. "
         ++ "Use it to read documentation, issues, or pages the user points to. "
-        ++ "The response is bounded and non-success statuses are reported in the result."
+        ++ "The response is bounded and non-success statuses are reported in the "
+        ++ "result. A large body is trimmed and names a file with the complete result."
     )
     ( object
         [ "type" .= ("object" :: String)

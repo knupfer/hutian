@@ -16,7 +16,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (elemIndex, isInfixOf, isPrefixOf, isSuffixOf)
+import Data.List (dropWhileEnd, elemIndex, isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Hutian.Conversation
@@ -60,6 +60,7 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCalls, runToolCallsWith)
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Transcript.Recorder (Transcript, closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist)
@@ -311,6 +312,38 @@ tests =
               let plain = stripAnsi output
               assertBool "stdout must end its own line" ("out\r\n" `isInfixOf` plain)
               assertBool "stderr must end its own line" ("err\r\n" `isInfixOf` plain)
+    , testCase "a large shell result is capped and saved" $
+        withTemporaryDirectory "hutian-tool-capped" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            base <- testRuntime directory jobs Nothing silentOutput
+            let runtime = base {toolRuntimeMaxToolResultBytes = 128}
+            (_, conversation) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                emptyConversation
+                [shellCallWith "call-1" "printf '%0200d' 0"]
+            case resultTexts conversation of
+              [text] -> do
+                assertBool
+                  "the result carries a marker"
+                  ("[output truncated:" `isInfixOf` text)
+                case
+                    [ line
+                    | line <- lines text
+                    , "complete output: " `isInfixOf` line
+                    ] of
+                  markerLine : _ ->
+                    case reverse (words markerLine) of
+                      word : _ -> do
+                        let path = dropWhileEnd (== ']') word
+                        contents <- readFile path
+                        length contents @?= 200
+                      [] -> assertFailure "the marker has no path word"
+                  [] -> assertFailure "the marker does not name a file"
+              other ->
+                assertFailure
+                  ("unexpected result count: " ++ show (length other))
     , testCase "quiet tool runs present nothing" $
         withTemporaryDirectory "hutian-tool-quiet" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
@@ -916,6 +949,7 @@ testRuntime directory jobs transcript output = do
       , toolRuntimeWorkingDirectory = directory
       , toolRuntimeContext = MainContext
       , toolRuntimeVerbosity = VerbosityHigh
+      , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = transcript

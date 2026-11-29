@@ -93,6 +93,8 @@ data RuntimeEnv = RuntimeEnv
   -- | Discovered subagent and handler catalogs, so each of their MCP servers is
   -- initialized once per session instead of on every call.
   , envToolCatalogs :: ToolCatalogCache
+  -- | The byte budget for one model-visible tool result.
+  , envMaxToolResultBytes :: Int
   -- | Structured session recording, if the user requested a transcript.
   , envTranscript :: Maybe Transcript
   -- | How turns present their activity. Batch runs use the silent output.
@@ -235,6 +237,7 @@ toolRuntime env context =
     , toolRuntimeWorkingDirectory = envWorkingDirectory env
     , toolRuntimeContext = context
     , toolRuntimeVerbosity = settingVerbosity (envSettings env)
+    , toolRuntimeMaxToolResultBytes = envMaxToolResultBytes env
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
     , toolRuntimeTranscript = envTranscript env
