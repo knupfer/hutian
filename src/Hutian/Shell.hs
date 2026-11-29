@@ -1,5 +1,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
+{-@ LIQUID "--no-termination" @-}
+
 -- | Shell command execution and command discovery. Display decisions are left
 -- to the caller; captured output is returned as data.
 module Hutian.Shell
@@ -41,6 +43,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath (getSearchPath, (</>))
 import System.IO (Handle, hClose, hFlush)
 import System.Posix.Signals (sigKILL, sigTERM, signalProcessGroup)
+import System.Posix.Types (CPid)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
@@ -105,7 +108,7 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
         -- The captured command gets an empty stdin, like
         -- 'readCreateProcessWithExitCode' did.
         hClose inputHandle
-        pid <- (fromIntegral <$>) <$> getPid processHandle
+        pid <- getPid processHandle
         outputCapture <- newPipeCapture
         errorCapture <- newPipeCapture
         _ <- forkIO (readCapturedPipe processHandle outputHandle outputCapture)
@@ -220,13 +223,13 @@ terminateGraceMicros = 200000
 
 -- | Stop a captured command and its process group. The short pause lets a
 -- well-behaved shell exit on SIGTERM before SIGKILL.
-terminateCaptured :: Maybe Int -> ProcessHandle -> IO ()
+terminateCaptured :: Maybe CPid -> ProcessHandle -> IO ()
 terminateCaptured pid processHandle = do
   case pid of
     Just value -> do
-      ignoreIOException (signalProcessGroup sigTERM (fromIntegral value))
+      ignoreIOException (signalProcessGroup sigTERM value)
       threadDelay terminateGraceMicros
-      ignoreIOException (signalProcessGroup sigKILL (fromIntegral value))
+      ignoreIOException (signalProcessGroup sigKILL value)
     Nothing -> ignoreIOException (terminateProcess processHandle)
   ignoreIOException (timeout captureDrainMicros (waitForProcess processHandle))
 

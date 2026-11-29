@@ -7,6 +7,7 @@ module Hutian.Tool.ResultText
   ) where
 
 import Control.Exception (IOException, catch, finally)
+import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -14,7 +15,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO (hClose, openBinaryTempFile)
-import System.Posix.Files (setFileMode)
+import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode)
 
 -- | The default byte budget for one model-visible tool result.
 defaultMaxToolResultBytes :: Int
@@ -75,7 +76,7 @@ writeFullOutput directory bytes =
       createDirectoryIfMissing True outputDirectory
       (path, handle) <- openBinaryTempFile outputDirectory "result-.txt"
       BS.hPut handle bytes `finally` hClose handle
-      (setFileMode path 0o600 >> pure (Just path))
+      (setFileMode path (ownerReadMode .|. ownerWriteMode) >> pure (Just path))
         `catch` \(_ :: IOException) -> pure (Just path)
   )
     `catch` \(_ :: IOException) -> pure Nothing
