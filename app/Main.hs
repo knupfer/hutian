@@ -114,6 +114,7 @@ main = do
                       , envMcpSessions = mcpSessions
                       , envToolCatalogs = toolCatalogs
                       , envMaxToolResultBytes = launchMaxToolResultBytes launch
+                      , envShellTimeoutSeconds = launchShellTimeoutSeconds launch
                       , envTranscript = transcript
                       , envOutput =
                           if interactive then interactiveOutput else silentOutput

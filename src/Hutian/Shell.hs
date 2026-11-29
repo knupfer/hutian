@@ -5,9 +5,12 @@
 module Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
+  , capturedStreamsText
+  , defaultShellTimeoutSeconds
   , executableCommands
   , runShellCommand
   , runShellCommandCaptured
+  , runShellCommandCapturedFor
   , runShellCommandStreaming
   , shellProcess
   ) where
@@ -20,9 +23,10 @@ import Control.Concurrent
   , takeMVar
   , threadDelay
   )
-import Control.Exception (IOException, catch, finally, throwIO, try)
+import Control.Exception (IOException, catch, finally, onException, try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust)
 import Hutian.Json (decodeUtf8Lenient)
@@ -36,16 +40,20 @@ import System.Directory
 import System.Exit (ExitCode (..))
 import System.FilePath (getSearchPath, (</>))
 import System.IO (Handle, hClose, hFlush)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcessGroup)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
   , StdStream (CreatePipe)
   , createProcess
   , delegate_ctlc
+  , getPid
   , getProcessExitCode
   , proc
+  , terminateProcess
   , waitForProcess
   )
+import System.Timeout (timeout)
 
 -- | Captured output before UTF-8 decoding. Keeping bytes lets a caller format
 -- large results for the terminal without a 'String' round trip, and decode only
@@ -57,10 +65,30 @@ data CapturedOutput = CapturedOutput
   }
   deriving stock (Eq, Show)
 
+-- | The exit status reported for a command stopped by the timeout.
+timeoutExitCode :: ExitCode
+timeoutExitCode = ExitFailure 124
+
+-- | The default limit for one foreground shell command.
+defaultShellTimeoutSeconds :: Int
+defaultShellTimeoutSeconds = 300
+
 -- | Run a command with captured stdio, returning raw bytes. Both pipes are
 -- drained concurrently so a command cannot stall on a full pipe.
 runShellCommandCaptured :: FilePath -> String -> IO (Either String CapturedOutput)
 runShellCommandCaptured workingDirectory line =
+  fmap (fmap fst) (runShellCommandCapturedFor 0 workingDirectory line)
+
+-- | Like 'runShellCommandCaptured', but stop after the given number of seconds
+-- (zero disables the limit). The command runs in its own process group, which
+-- is terminated on timeout or when the calling thread is interrupted. A
+-- timeout returns the output collected so far plus 'True'.
+runShellCommandCapturedFor
+  :: Int
+  -> FilePath
+  -> String
+  -> IO (Either String (CapturedOutput, Bool))
+runShellCommandCapturedFor limitSeconds workingDirectory line =
   shellFailure $ do
     (maybeInput, maybeOutput, maybeError, processHandle) <-
       createProcess
@@ -69,6 +97,7 @@ runShellCommandCaptured workingDirectory line =
             , std_out = CreatePipe
             , std_err = CreatePipe
             , delegate_ctlc = False
+            , create_group = True
             }
         )
     case (maybeInput, maybeOutput, maybeError) of
@@ -76,38 +105,141 @@ runShellCommandCaptured workingDirectory line =
         -- The captured command gets an empty stdin, like
         -- 'readCreateProcessWithExitCode' did.
         hClose inputHandle
-        outputVar <- newEmptyMVar
-        errorVar <- newEmptyMVar
-        _ <- forkIO (readCapturedPipe outputHandle outputVar)
-        _ <- forkIO (readCapturedPipe errorHandle errorVar)
-        exitCode <- waitForProcess processHandle
-        output <- takeMVar outputVar
-        errors <- takeMVar errorVar
-        stdoutBytes <- either throwIO pure output
-        stderrBytes <- either throwIO pure errors
-        pure (Right (CapturedOutput exitCode stdoutBytes stderrBytes))
+        pid <- (fromIntegral <$>) <$> getPid processHandle
+        outputCapture <- newPipeCapture
+        errorCapture <- newPipeCapture
+        _ <- forkIO (readCapturedPipe processHandle outputHandle outputCapture)
+        _ <- forkIO (readCapturedPipe processHandle errorHandle errorCapture)
+        let cleanup = do
+              mapM_ stopPipeCapture [outputCapture, errorCapture]
+              terminateCaptured pid processHandle
+            body = do
+              exitCode <- waitForProcess processHandle
+              awaitCapture outputCapture
+              awaitCapture errorCapture
+              stdoutBytes <- capturedBytes outputCapture
+              stderrBytes <- capturedBytes errorCapture
+              pure (CapturedOutput exitCode stdoutBytes stderrBytes)
+        outcome <-
+          ( if limitSeconds <= 0
+              then Just <$> body
+              else timeout (limitSeconds * 1000000) body
+          )
+            `onException` cleanup
+        case outcome of
+          Just captured -> pure (Right (captured, False))
+          Nothing -> do
+            cleanup
+            awaitCaptureSoon outputCapture
+            awaitCaptureSoon errorCapture
+            stdoutBytes <- capturedBytes outputCapture
+            stderrBytes <- capturedBytes errorCapture
+            pure
+              ( Right
+                  ( CapturedOutput timeoutExitCode stdoutBytes stderrBytes
+                  , True
+                  )
+              )
       _ -> do
         void (waitForProcess processHandle)
         pure (Left "sh: could not capture output")
 
--- | Read one captured pipe to EOF. End-of-file is required even after the
--- command exits, so a background child that inherited the pipe cannot be
--- mistaken for finished output.
-readCapturedPipe :: Handle -> MVar (Either IOException BS.ByteString) -> IO ()
-readCapturedPipe source resultVar =
-  (try (BS.hGetContents source) >>= putMVar resultVar)
-    `finally` hClose source
+-- | Incrementally collected bytes from one captured pipe. The active flag lets
+-- a timeout stop appending while the reader drains the rest of the pipe.
+data PipeCapture = PipeCapture
+  { pipeCaptureChunks :: IORef [BS.ByteString]
+  , pipeCaptureActive :: IORef Bool
+  , pipeCaptureDone :: MVar ()
+  }
+
+newPipeCapture :: IO PipeCapture
+newPipeCapture =
+  PipeCapture <$> newIORef [] <*> newIORef True <*> newEmptyMVar
+
+stopPipeCapture :: PipeCapture -> IO ()
+stopPipeCapture capture = writeIORef (pipeCaptureActive capture) False
+
+awaitCapture :: PipeCapture -> IO ()
+awaitCapture = takeMVar . pipeCaptureDone
+
+awaitCaptureSoon :: PipeCapture -> IO ()
+awaitCaptureSoon capture =
+  ignoreIOException (timeout captureDrainMicros (awaitCapture capture))
+
+capturedBytes :: PipeCapture -> IO BS.ByteString
+capturedBytes capture =
+  BS.concat . reverse <$> readIORef (pipeCaptureChunks capture)
+
+-- | Read one captured pipe until the child exits and no more output is
+-- waiting. EOF is not enough: a background child can inherit the pipe and keep
+-- it open. The non-blocking poll and the active flag make both timeout and
+-- interrupt stop promptly.
+readCapturedPipe :: ProcessHandle -> Handle -> PipeCapture -> IO ()
+readCapturedPipe processHandle source capture =
+  (go `catch` \(_ :: IOException) -> pure ())
+    `finally` do
+      ignoreIOException (hClose source)
+      putMVar (pipeCaptureDone capture) ()
+  where
+    go = do
+      active <- readIORef (pipeCaptureActive capture)
+      if not active
+        then pure ()
+        else do
+          chunk <- BS.hGetNonBlocking source captureChunkBytes
+          if not (BS.null chunk)
+            then do
+              atomicModifyIORef'
+                (pipeCaptureChunks capture)
+                (\chunks -> (chunk : chunks, ()))
+              go
+            else do
+              exited <- isJust <$> getProcessExitCode processHandle
+              if exited
+                then pure ()
+                else threadDelay capturePollMicros >> go
+
+captureChunkBytes :: Int
+captureChunkBytes = 32768
+
+capturePollMicros :: Int
+capturePollMicros = 20000
+
+captureDrainMicros :: Int
+captureDrainMicros = 200000
+
+-- | How long SIGTERM gets before SIGKILL when a captured command is stopped.
+terminateGraceMicros :: Int
+terminateGraceMicros = 200000
+
+-- | Stop a captured command and its process group. The short pause lets a
+-- well-behaved shell exit on SIGTERM before SIGKILL.
+terminateCaptured :: Maybe Int -> ProcessHandle -> IO ()
+terminateCaptured pid processHandle = do
+  case pid of
+    Just value -> do
+      ignoreIOException (signalProcessGroup sigTERM (fromIntegral value))
+      threadDelay terminateGraceMicros
+      ignoreIOException (signalProcessGroup sigKILL (fromIntegral value))
+    Nothing -> ignoreIOException (terminateProcess processHandle)
+  ignoreIOException (timeout captureDrainMicros (waitForProcess processHandle))
+
+ignoreIOException :: forall a. IO a -> IO ()
+ignoreIOException action =
+  void (try action :: IO (Either IOException a))
 
 -- | The text sent to the model for a captured command. The bytes are decoded
 -- once, and a successful command avoids copying the payload to append an empty
 -- suffix.
 capturedOutputText :: CapturedOutput -> String
 capturedOutputText captured =
-  case shellExitSuffix (capturedExitCode captured) of
-    "" -> decoded
-    suffix -> decoded ++ suffix
+  capturedStreamsText captured ++ shellExitSuffix (capturedExitCode captured)
+
+-- | The decoded stdout and stderr without an exit suffix.
+capturedStreamsText :: CapturedOutput -> String
+capturedStreamsText captured =
+  decodeUtf8Lenient outputBytes
   where
-    decoded = decodeUtf8Lenient outputBytes
     outputBytes
       | BS.null (capturedStderr captured) = capturedStdout captured
       | BS.null (capturedStdout captured) = capturedStderr captured

@@ -10,7 +10,7 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, forkIOWithUnmask, killThread)
 import Control.Concurrent.STM
   ( STM
   , TMVar
@@ -29,7 +29,14 @@ import Control.Concurrent.STM
   , writeTQueue
   , writeTVar
   )
-import Control.Exception (SomeException, displayException, onException, try)
+import Control.Exception
+  ( SomeException
+  , displayException
+  , finally
+  , mask
+  , onException
+  , try
+  )
 import Control.Monad (forM, when)
 import Data.Aeson (Value)
 import Hutian.Conversation
@@ -39,6 +46,8 @@ import Hutian.Conversation
   , appendToolResult
   )
 import Hutian.Context (TurnContext (MainContext))
+import Hutian.Http.Error (trySync)
+import Hutian.Interrupt (InterruptFlag, interruptPending)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( jobKillResult
@@ -70,7 +79,9 @@ import Hutian.Render
 import Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
-  , runShellCommandCaptured
+  , capturedStreamsText
+  , defaultShellTimeoutSeconds
+  , runShellCommandCapturedFor
   )
 import Hutian.Tool
   ( Approval (..)
@@ -110,6 +121,13 @@ import Hutian.Verbosity
   , renderMode
   )
 
+-- | One captured foreground command.
+data ShellResult = ShellResult
+  { shellResultOutput :: CapturedOutput
+  , shellResultText :: String
+  , shellResultTimedOut :: Bool
+  }
+
 -- | The effects a tool run can reach. 'toolRuntimeContext' selects the main or
 -- subagent palette. The callbacks keep the executor independent of the model
 -- loop that runs a subagent or a tool-result handler.
@@ -120,6 +138,10 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeVerbosity :: Verbosity
   -- | The byte budget for one model-visible tool result.
   , toolRuntimeMaxToolResultBytes :: Int
+  -- | The limit for one foreground shell command, in seconds.
+  , toolRuntimeShellTimeoutSeconds :: Int
+  -- | The interrupt flag, when the caller can be cancelled.
+  , toolRuntimeInterrupt :: Maybe InterruptFlag
   -- | How calls, results, and approval questions are presented.
   , toolRuntimeOutput :: Output
   , toolRuntimeMcpSessions :: McpSessionCache
@@ -144,6 +166,8 @@ runToolCalls jobs workingDirectory policy conversation calls = do
       , toolRuntimeContext = MainContext
       , toolRuntimeVerbosity = VerbosityHigh
       , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
+      , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
+      , toolRuntimeInterrupt = Nothing
       , toolRuntimeOutput = interactiveOutput
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = Nothing
@@ -470,6 +494,12 @@ runToolCallWithPlan runtime conversation call plan = do
       recordToolResult ToolFailed message
       pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
 
+    -- | A failure whose text already contains the output, so it must not also be
+    -- copied to the diagnostics stream.
+    finishFailure message = do
+      recordToolResult ToolFailed message
+      pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
+
     finishRaw raw = do
       recordToolResult ToolSucceeded raw
       pure (ToolsCompleted, appendToolResult (toolCallId call) raw conversation)
@@ -508,6 +538,16 @@ runToolCallWithPlan runtime conversation call plan = do
         _ -> "tool error: the user did not approve the tool call"
 
     executeAction action =
+      case toolRuntimeInterrupt runtime of
+        Nothing -> executeUninterrupted action
+        Just flag -> do
+          outcome <- raceToolInterrupt flag (executeUninterrupted action)
+          case outcome of
+            Nothing -> aborted
+            Just (Left message) -> finishError message
+            Just (Right result) -> pure result
+
+    executeUninterrupted action =
       case action of
         RunShell mode command -> runPlanned mode command
         ListJobs -> runJobsTool
@@ -522,16 +562,29 @@ runToolCallWithPlan runtime conversation call plan = do
       case mode of
         Foreground -> do
           present (PresentResultLabel context (toolCallName call) ToolOutput)
-          result <- executeShellTool workingDirectory command
+          result <-
+            executeShellTool
+              (toolRuntimeShellTimeoutSeconds runtime)
+              workingDirectory
+              command
           case result of
             Left message -> finishError message
-            Right (captured, full) -> do
-              (text, truncated) <- limitResult runtime full
+            Right shellResult -> do
+              let captured = shellResultOutput shellResult
+                  timedOut = shellResultTimedOut shellResult
+                  message
+                    | timedOut =
+                        "tool error: command timed out after "
+                          ++ show (toolRuntimeShellTimeoutSeconds runtime)
+                          ++ " seconds\n"
+                          ++ shellResultText shellResult
+                    | otherwise = shellResultText shellResult
+              (text, truncated) <- limitResult runtime message
               when showOutputBody $
-                if truncated
+                if timedOut || truncated
                   then present (PresentTextBlock text)
                   else present (PresentCapturedOutput captured)
-              finishRaw text
+              if timedOut then finishFailure text else finishRaw text
         Background -> do
           present (PresentResultLabel context (toolCallName call) ToolOutput)
           result <- startJob jobs command
@@ -636,17 +689,26 @@ confirmActionFor output context call action =
       outputConfirmApproval output
     _ -> pure ToolApproved
 
--- | Run a command the model is already allowed to execute and return the
--- captured streams plus the text the model sees.
+-- | Run a command the model is already allowed to execute.
 executeShellTool
-  :: FilePath
+  :: Int
+  -> FilePath
   -> String
-  -> IO (Either String (CapturedOutput, String))
-executeShellTool workingDirectory command = do
-  result <- runShellCommandCaptured workingDirectory command
+  -> IO (Either String ShellResult)
+executeShellTool limitSeconds workingDirectory command = do
+  result <- runShellCommandCapturedFor limitSeconds workingDirectory command
   pure $ case result of
     Left message -> Left message
-    Right captured -> Right (captured, capturedOutputText captured)
+    Right (captured, timedOut) ->
+      Right
+        ShellResult
+          { shellResultOutput = captured
+          , shellResultText =
+              if timedOut
+                then capturedStreamsText captured
+                else capturedOutputText captured
+          , shellResultTimedOut = timedOut
+          }
 
 -- | Apply the session's result budget. Large outputs are written to a private
 -- file under the job session directory.
@@ -655,3 +717,29 @@ limitResult runtime =
   limitResultText
     (jobSessionDirectory (toolRuntimeJobs runtime))
     (toolRuntimeMaxToolResultBytes runtime)
+
+-- | Run a tool action in a worker so Ctrl+C cancels it. Killing the worker gives
+-- the action's cleanup a chance to run: captured shells terminate their process
+-- group, and HTTP brackets close the connection.
+raceToolInterrupt :: InterruptFlag -> IO a -> IO (Maybe (Either String a))
+raceToolInterrupt flag action = mask $ \restore -> do
+  outcome <- newEmptyTMVarIO
+  finished <- newEmptyTMVarIO
+  worker <-
+    forkIOWithUnmask $ \unmask ->
+      (unmask (trySync action) >>= atomically . putTMVar outcome)
+        `finally` atomically (putTMVar finished ())
+  let wait =
+        atomically $
+          (Just <$> takeTMVar outcome)
+            `orElse` (interruptPending flag >> pure Nothing)
+            `orElse` ( takeTMVar finished
+                        >> pure (Just (Left "tool call terminated unexpectedly"))
+                     )
+  result <- restore wait `onException` killThread worker
+  case result of
+    Just value -> pure (Just value)
+    Nothing -> do
+      killThread worker
+      atomically (takeTMVar finished)
+      pure Nothing

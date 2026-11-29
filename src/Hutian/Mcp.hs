@@ -75,6 +75,7 @@ import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (HeaderName, hContentType)
 import Network.HTTP.Types.Status (statusCode)
+import System.Timeout (timeout)
 
 -- | Discover every configured MCP server concurrently. Results keep the
 -- configuration order so the advertised tool order is stable. A server that
@@ -379,28 +380,34 @@ postMcpRaw manager config session message = do
               , checkResponse = \_ _ -> pure ()
               }
       withResponse request currentManager $ \response -> do
-        body <- readBodyAtMost maxMcpBody (brRead (responseBody response))
-        if statusCode (responseStatus response) >= 400
-          then
-            pure
-              ( Left
-                  ( McpHttpError
-                      (statusCode (responseStatus response))
-                      (decodeUtf8Lenient (BS.take 1024 body))
+        bodyResult <-
+          timeout
+            mcpBodyTimeoutMicros
+            (readBodyAtMost maxMcpBody (brRead (responseBody response)))
+        case bodyResult of
+          Nothing -> pure (Left (McpTransportError "mcp: response body timed out"))
+          Just body ->
+            if statusCode (responseStatus response) >= 400
+              then
+                pure
+                  ( Left
+                      ( McpHttpError
+                          (statusCode (responseStatus response))
+                          (decodeUtf8Lenient (BS.take 1024 body))
+                      )
                   )
-              )
-          else
-            pure
-              ( Right
-                  McpHttpReply
-                    { mcpHttpSession =
-                        mcpSessionIdFromString . BS8.unpack
-                          <$> lookup hMcpSessionId (responseHeaders response)
-                    , mcpHttpContentType =
-                        maybe "" BS8.unpack (lookup hContentType (responseHeaders response))
-                    , mcpHttpBody = body
-                    }
-              )
+              else
+                pure
+                  ( Right
+                      McpHttpReply
+                        { mcpHttpSession =
+                            mcpSessionIdFromString . BS8.unpack
+                              <$> lookup hMcpSessionId (responseHeaders response)
+                        , mcpHttpContentType =
+                            maybe "" BS8.unpack (lookup hContentType (responseHeaders response))
+                        , mcpHttpBody = body
+                        }
+                  )
 
     sessionHeaders =
       case session of
@@ -430,6 +437,10 @@ maxMcpBody = 16 * 1024 * 1024
 
 mcpTimeoutMicros :: Int
 mcpTimeoutMicros = 60 * 1000 * 1000
+
+-- | A body that stops arriving is not covered by the header response timeout.
+mcpBodyTimeoutMicros :: Int
+mcpBodyTimeoutMicros = 60 * 1000 * 1000
 
 hMcpSessionId :: HeaderName
 hMcpSessionId = "Mcp-Session-Id"

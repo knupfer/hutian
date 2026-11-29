@@ -13,7 +13,7 @@ module Hutian.Transcript.Recorder
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (bracket, finally, onException)
+import Control.Exception (bracket, finally, mask_, onException)
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
@@ -108,7 +108,8 @@ closeTranscript transcript =
 recordTranscript :: Transcript -> TranscriptEvent -> IO ()
 recordTranscript transcript event =
   withMVar (transcriptLock transcript) $ \_ ->
-    recordTranscriptLocked transcript event
+    -- A cancelled tool must not leave a half-written JSON line.
+    mask_ (recordTranscriptLocked transcript event)
 
 recordTranscriptLocked :: Transcript -> TranscriptEvent -> IO ()
 recordTranscriptLocked transcript event =

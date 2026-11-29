@@ -37,6 +37,7 @@ import Hutian.Cli
   , usageLine
   )
 import Hutian.Policy (ToolPolicy (..), toolPolicyFromArgument)
+import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Catalog (ToolCatalog, toolCatalog)
 import Hutian.Tool.Config
   ( SubagentConfigs (..)
@@ -67,6 +68,8 @@ data LaunchSettings = LaunchSettings
     launchTranscript :: Maybe FilePath
   , -- | The byte budget for one model-visible tool result.
     launchMaxToolResultBytes :: Int
+  , -- | The limit for one foreground shell command, in seconds.
+    launchShellTimeoutSeconds :: Int
   }
   deriving stock (Eq, Show)
 
@@ -163,7 +166,14 @@ parseLlmLaunchWithFiles loaded arguments = do
             tools
         transcript <- parseTranscriptOption options
         maxToolResultBytes <- parseMaxToolResultBytes options
-        pure (LaunchSettings settings transcript maxToolResultBytes)
+        shellTimeoutSeconds <- parseShellTimeoutSeconds options
+        pure
+          ( LaunchSettings
+              settings
+              transcript
+              maxToolResultBytes
+              shellTimeoutSeconds
+          )
       _ -> Left (missingOptionsMessage llmUsage missing)
   pure (launch, positionals)
   where
@@ -176,16 +186,28 @@ parseLlmLaunchWithFiles loaded arguments = do
           validateNonEmpty "--transcript" path
           Right (Just path)
 
-    parseMaxToolResultBytes options =
-      case optionValueFor "--max-tool-result-bytes" options of
-        Nothing -> Right defaultMaxToolResultBytes
+    parseMaxToolResultBytes =
+      parsePositiveInt
+        "--max-tool-result-bytes"
+        defaultMaxToolResultBytes
+
+    parseShellTimeoutSeconds =
+      parsePositiveInt
+        "--shell-timeout-seconds"
+        defaultShellTimeoutSeconds
+
+    parsePositiveInt option fallback options =
+      case optionValueFor option options of
+        Nothing -> Right fallback
         Just value ->
           case readMaybe value of
-            Just bytes
-              | bytes > 0 -> Right bytes
+            Just number
+              | number > 0 -> Right number
             _ ->
               Left
-                ( "invalid value for --max-tool-result-bytes: "
+                ( "invalid value for "
+                    ++ option
+                    ++ ": "
                     ++ value
                     ++ " (expected a positive integer)\n"
                     ++ llmUsage
@@ -295,6 +317,7 @@ llmOptions =
   , subagentOption
   , transcriptOption
   , maxToolResultOption
+  , shellTimeoutOption
   ]
 
 llmUrlOption, verbosityOption, modelOption, modelFileOption :: OptionSpec
@@ -309,12 +332,13 @@ systemPromptFileOption = OptionSpec "--system-prompt-file" OptionValue "PATH" Fa
 socketOption = OptionSpec "--llama-socket" OptionValue "PATH" True
 toolsFileOption = OptionSpec "--tools-file" OptionValue "PATH" True
 
-modelShellOption, modelWebfetchOption, subagentOption, transcriptOption, maxToolResultOption :: OptionSpec
+modelShellOption, modelWebfetchOption, subagentOption, transcriptOption, maxToolResultOption, shellTimeoutOption :: OptionSpec
 modelShellOption = OptionSpec "--model-shell" OptionValue "deny|ask|allow" True
 modelWebfetchOption = OptionSpec "--model-webfetch" OptionValue "deny|ask|allow" True
 subagentOption = OptionSpec "--subagent-file" OptionValue "PATH" True
 transcriptOption = OptionSpec "--transcript" OptionValue "PATH" True
 maxToolResultOption = OptionSpec "--max-tool-result-bytes" OptionValue "BYTES" True
+shellTimeoutOption = OptionSpec "--shell-timeout-seconds" OptionValue "SECONDS" True
 
 -- | Reject malformed URLs, empty model names, and empty socket paths; an empty
 -- system prompt is allowed.

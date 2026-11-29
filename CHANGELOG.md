@@ -40,6 +40,13 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Foreground `shell` commands now stop after the mandatory
+  `agent.shellTimeoutSeconds` setting (default 300). The command runs in its own
+  process group, which is terminated on timeout or Ctrl+C; a timeout result
+  includes the output collected so far.
+- Ctrl+C now cancels a running tool call: the shell process group is terminated
+  and HTTP responses are closed. Web and MCP body reads have their own
+  deadlines, and the tool loop stops after 100 rounds.
 - Shell, webfetch, and MCP tool results are now capped at the mandatory
   `output.maxToolResultBytes` setting (default 8192). A capped result keeps the
   first quarter and last three quarters of the budget and carries a marker

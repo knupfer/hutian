@@ -8,6 +8,7 @@ module Hutian.Web
   , fetchUrl
   ) where
 
+import Control.Monad (join)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Hutian.Http.Body (readBodyAtMost)
@@ -26,6 +27,7 @@ import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (hContentType)
 import Network.HTTP.Types.Status (statusCode)
+import System.Timeout (timeout)
 
 -- | The useful parts of a fetched response.
 data FetchResult = FetchResult
@@ -54,7 +56,8 @@ fetchResultText result =
 fetchUrl :: String -> IO (Either String FetchResult)
 fetchUrl url = do
   manager <- newManager tlsManagerSettings
-  trySync (fetch manager)
+  result <- trySync (fetch manager)
+  pure (join result)
   where
     fetch manager = do
       initialRequest <- parseRequest url
@@ -70,13 +73,20 @@ fetchUrl url = do
               , checkResponse = \_ _ -> pure ()
               }
       withResponse request manager $ \response -> do
-        body <- readBodyAtMost maxWebBody (brRead (responseBody response))
-        pure
-          FetchResult
-            { fetchStatus = statusCode (responseStatus response)
-            , fetchContentType = maybe "" decodeHeader (lookup hContentType (responseHeaders response))
-            , fetchBody = decodeUtf8Lenient body
-            }
+        bodyResult <-
+          timeout
+            webTimeoutMicros
+            (readBodyAtMost maxWebBody (brRead (responseBody response)))
+        pure $ case bodyResult of
+          Nothing -> Left "webfetch: response body timed out"
+          Just body ->
+            Right
+              FetchResult
+                { fetchStatus = statusCode (responseStatus response)
+                , fetchContentType =
+                    maybe "" decodeHeader (lookup hContentType (responseHeaders response))
+                , fetchBody = decodeUtf8Lenient body
+                }
 
 -- | Fetches should answer quickly; a stuck fetch must not hold an LLM turn
 -- open indefinitely.

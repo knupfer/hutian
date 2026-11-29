@@ -16,7 +16,7 @@ import Hutian.Interrupt
   ( newInterruptFlag
   , setInterrupt
   )
-import Hutian.Llm.Loop (LlmLoop (..), runToolLoop)
+import Hutian.Llm.Loop (LlmLoop (..), maxToolSteps, runToolLoop)
 import Hutian.Llm.Stream (LlmResult (..))
 import Hutian.Tool.Exec (ToolRun (..))
 import Test.Tasty
@@ -107,6 +107,30 @@ tests =
                , ToolResultEntry "call-2" "ok"
                , AssistantEntry "done"
                ]
+    , testCase "the tool loop stops after the step limit" $ do
+        flag <- newInterruptFlag
+        rounds <- newIORef (0 :: Int)
+        let call = ToolCall "call-1" "shell" "{}"
+            base = [AssistantToolCallEntry "" [call]]
+            loop =
+              LlmLoop
+                { loopRunTools = \conversation calls ->
+                    pure
+                      ( ToolsCompleted
+                      , foldl
+                          (\current next -> appendToolResult (toolCallId next) "ok" current)
+                          conversation
+                          calls
+                      )
+                , loopContinue = \_ -> do
+                    modifyIORef' rounds (+ 1)
+                    pure (LlmResult Nothing [call])
+                }
+        conversation <- runToolLoop loop flag base (LlmResult Nothing [call])
+        readIORef rounds >>= (@?= maxToolSteps)
+        case reverse conversation of
+          ToolResultEntry _ message : _ -> message @?= abortedToolMessage
+          _ -> assertFailure "the capped loop did not append an aborted result"
     ]
 
 idleLoop :: IORef Int -> LlmLoop

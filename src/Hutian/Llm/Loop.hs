@@ -2,6 +2,7 @@
 -- sequencing can be tested without a model, a terminal, or a job runtime.
 module Hutian.Llm.Loop
   ( LlmLoop (..)
+  , maxToolSteps
   , runToolLoop
   , runToolLoopWithResult
   ) where
@@ -33,24 +34,35 @@ runToolLoop :: LlmLoop -> InterruptFlag -> Conversation -> LlmResult -> IO Conve
 runToolLoop loop interruptFlag conversation result =
   fst <$> runToolLoopWithResult loop interruptFlag conversation result
 
+-- | The most tool rounds one turn may run before the pending calls are aborted.
+maxToolSteps :: Int
+maxToolSteps = 100
+
 -- | 'runToolLoop' plus the result that ended the turn. A caller that needs the
 -- final answer, such as a subagent returning only its conclusion, uses this.
 runToolLoopWithResult :: LlmLoop -> InterruptFlag -> Conversation -> LlmResult -> IO (Conversation, LlmResult)
-runToolLoopWithResult loop interruptFlag conversation result
-  | null (llmToolCalls result) = pure (conversation, result)
-  | otherwise = do
-      interrupted <- isInterrupted interruptFlag
-      if interrupted
-        then pure (abortToolCalls conversation (llmToolCalls result), result)
-        else do
-          (status, conversation') <-
-            loopRunTools loop conversation (llmToolCalls result)
-          case status of
-            ToolsAborted -> pure (conversation', result)
-            ToolsCompleted -> do
-              next <- loopContinue loop conversation'
-              runToolLoopWithResult
-                loop
-                interruptFlag
-                (appendResult Nothing (llmResponseText next) (llmToolCalls next) conversation')
-                next
+runToolLoopWithResult loop interruptFlag = go maxToolSteps
+  where
+    go remaining conversation result
+      | null calls = pure (conversation, result)
+      | otherwise = do
+          interrupted <- isInterrupted interruptFlag
+          if interrupted || remaining <= 0
+            then pure (abortToolCalls conversation calls, result)
+            else do
+              (status, conversation') <- loopRunTools loop conversation calls
+              case status of
+                ToolsAborted -> pure (conversation', result)
+                ToolsCompleted -> do
+                  next <- loopContinue loop conversation'
+                  go
+                    (remaining - 1)
+                    ( appendResult
+                        Nothing
+                        (llmResponseText next)
+                        (llmToolCalls next)
+                        conversation'
+                    )
+                    next
+      where
+        calls = llmToolCalls result

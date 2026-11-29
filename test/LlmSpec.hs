@@ -16,6 +16,7 @@ import Hutian.Llm
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (ToolCatalog, toolCatalog)
 import Hutian.Tool.Config (AgentConfig (..), SubagentConfig (..), ToolConfig (..), defaultToolConfig)
+import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist, getTemporaryDirectory)
@@ -50,6 +51,20 @@ parseSettings = parseSettingsWithVerbosity "--verbosity" "high"
 parseSettingsWithVerbosity :: String -> String -> [String] -> Either String LlmSettings
 parseSettingsWithVerbosity flag value =
   parseLlmSettings . ([flag, value] ++)
+
+-- | The minimum arguments a launch parse needs, plus test-specific options.
+launchArguments :: [String] -> [String]
+launchArguments extra =
+  [ "--llama-url"
+  , "http://example.test/v1/chat/completions"
+  , "--verbosity"
+  , "high"
+  , "--model"
+  , "m"
+  , "--system-prompt"
+  , ""
+  ]
+    ++ extra
 
 tests :: TestTree
 tests =
@@ -113,19 +128,7 @@ unitTests =
           Right _ -> assertFailure "unknown options must still fail"
     , testCase "parseLlmLaunchWithFiles handles the result byte budget" $ do
         let launchWith extra =
-              parseLlmLaunchWithFiles
-                []
-                ( [ "--llama-url"
-                  , "http://example.test/v1/chat/completions"
-                  , "--verbosity"
-                  , "high"
-                  , "--model"
-                  , "m"
-                  , "--system-prompt"
-                  , ""
-                  ]
-                    ++ extra
-                )
+              parseLlmLaunchWithFiles [] (launchArguments extra)
         case launchWith [] of
           Right (launch, []) ->
             launchMaxToolResultBytes launch @?= defaultMaxToolResultBytes
@@ -141,6 +144,26 @@ unitTests =
                     "the option should be named"
                     ("--max-tool-result-bytes" `isInfixOf` message)
                 Right _ -> assertFailure ("invalid budget accepted: " ++ value)
+          )
+          ["0", "-1", "many"]
+    , testCase "parseLlmLaunchWithFiles handles the shell timeout" $ do
+        let launchWith extra =
+              parseLlmLaunchWithFiles [] (launchArguments extra)
+        case launchWith [] of
+          Right (launch, []) ->
+            launchShellTimeoutSeconds launch @?= defaultShellTimeoutSeconds
+          other -> assertFailure ("unexpected parse: " ++ show other)
+        case launchWith ["--shell-timeout-seconds", "60"] of
+          Right (launch, []) -> launchShellTimeoutSeconds launch @?= 60
+          other -> assertFailure ("unexpected parse: " ++ show other)
+        mapM_
+          ( \value ->
+              case launchWith ["--shell-timeout-seconds", value] of
+                Left message ->
+                  assertBool
+                    "the option should be named"
+                    ("--shell-timeout-seconds" `isInfixOf` message)
+                Right _ -> assertFailure ("invalid timeout accepted: " ++ value)
           )
           ["0", "-1", "many"]
     , testCase "parseLlmSettings rejects positional arguments" $

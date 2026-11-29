@@ -216,6 +216,10 @@ quarter and last three quarters of the budget and carries a marker naming a
 private file under the session's job directory that holds the complete output;
 the shell tool can read the rest from there.
 
+A foreground `shell` command stops after `agent.shellTimeoutSeconds` (default
+300). On timeout or Ctrl+C the command's process group is terminated, and a
+timeout result contains the output collected so far.
+
 Background jobs (`shell_background`) return a job id immediately; stdin is
 closed and stdout/stderr go to a per-job log. `jobs` lists them, `job_output`
 prints the end of a log (50 lines by default, at most 500) and can wait up to 30
@@ -245,6 +249,7 @@ map.
 | `output.maxToolResultBytes` | Byte budget for one shell, webfetch, or MCP result (default 8192). |
 | `output.transcript` | Record each session under `$XDG_STATE_HOME/hutian/transcripts/`. |
 | `agent.model` | Model name sent to the endpoint. |
+| `agent.shellTimeoutSeconds` | Limit for one foreground `shell` command, in seconds. |
 | `agent.systemPrompt` | System message for every request. |
 | `agent.tools` | `shell`, `webfetch`, `subagent`, and `mcp` policies. |
 
@@ -269,6 +274,7 @@ A minimal configuration:
   };
   agent = {
     model = "your-model";
+    shellTimeoutSeconds = 300;
     systemPrompt = "You are a careful coding assistant.";
     tools = {
       shell = "ask";

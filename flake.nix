@@ -42,6 +42,7 @@
         ];
         agent = [
           "model"
+          "shellTimeoutSeconds"
           "systemPrompt"
           "tools"
         ];
@@ -319,6 +320,10 @@
             ) output.maxToolResultBytes;
           transcript = checked "output.transcript" "a boolean" builtins.isBool output.transcript;
           modelName = checked "agent.model" "a non-empty string" isNonEmptyString agent.model;
+          shellTimeoutSeconds =
+            checked "agent.shellTimeoutSeconds" "a positive integer" (
+              value: builtins.isInt value && value > 0
+            ) agent.shellTimeoutSeconds;
           systemPrompt = checked "agent.systemPrompt" "a string" builtins.isString agent.systemPrompt;
           tools = checkedTools "agent.tools" agent.tools;
         };
@@ -343,6 +348,7 @@
         };
         agent = {
           model = "default";
+          shellTimeoutSeconds = 300;
           systemPrompt = "You are a coding agent.";
           tools = {
             shell = "ask";

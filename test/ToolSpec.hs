@@ -2,6 +2,7 @@
 
 module ToolSpec (tests) where
 
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar
   ( modifyMVar
   , newEmptyMVar
@@ -40,9 +41,10 @@ import Hutian.Json (jsonText)
 import Hutian.Mcp (newMcpSessionCache)
 import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
 import Hutian.Context (TurnContext (..))
+import Hutian.Interrupt (newInterruptFlag, setInterrupt)
 import Hutian.Render (ToolApproval (..))
 import Hutian.Policy (ToolPolicy (..))
-import Hutian.Shell (capturedOutputText)
+import Hutian.Shell (capturedOutputText, defaultShellTimeoutSeconds)
 import Hutian.Tool
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -344,6 +346,32 @@ tests =
               other ->
                 assertFailure
                   ("unexpected result count: " ++ show (length other))
+    , testCase "an interrupt cancels a running shell command" $
+        withTemporaryDirectory "hutian-tool-interrupt" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            flag <- newInterruptFlag
+            base <- testRuntime directory jobs Nothing silentOutput
+            let runtime =
+                  base
+                    { toolRuntimeInterrupt = Just flag
+                    , toolRuntimeShellTimeoutSeconds = 0
+                    }
+            _ <- forkIO (threadDelay 100000 >> setInterrupt flag)
+            outcome <-
+              timeout
+                3000000
+                ( runToolCallsWith
+                    runtime
+                    (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                    emptyConversation
+                    [shellCallWith "call-1" "sleep 5"]
+                )
+            case outcome of
+              Nothing ->
+                assertFailure "the interrupt did not stop the shell command"
+              Just (status, conversation) -> do
+                status @?= ToolsAborted
+                resultTexts conversation @?= [abortedToolMessage]
     , testCase "quiet tool runs present nothing" $
         withTemporaryDirectory "hutian-tool-quiet" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
@@ -950,6 +978,8 @@ testRuntime directory jobs transcript output = do
       , toolRuntimeContext = MainContext
       , toolRuntimeVerbosity = VerbosityHigh
       , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
+      , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
+      , toolRuntimeInterrupt = Nothing
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = transcript

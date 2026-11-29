@@ -33,6 +33,7 @@ import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..))
 import Hutian.Tool.Config (ToolConfig (..), defaultToolConfig)
 import Hutian.Render (dimTealForeground, grayForeground)
+import Hutian.Shell (defaultShellTimeoutSeconds)
 import Network.Socket
   ( Family (AF_INET)
   , SockAddr (SockAddrInet)
@@ -104,6 +105,7 @@ tests =
                     , envMcpSessions = mcpSessions
                     , envToolCatalogs = toolCatalogs
                     , envMaxToolResultBytes = defaultMaxToolResultBytes
+                    , envShellTimeoutSeconds = defaultShellTimeoutSeconds
                     , envTranscript = Nothing
                     , envOutput = silentOutput
                     }

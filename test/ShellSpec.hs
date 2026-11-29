@@ -9,6 +9,7 @@ import Hutian.Shell
   , executableCommands
   , runShellCommand
   , runShellCommandCaptured
+  , runShellCommandCapturedFor
   , runShellCommandStreaming
   )
 import System.Directory
@@ -55,6 +56,18 @@ tests =
         case result of
           Left message -> assertFailure message
           Right captured -> capturedOutputText captured @?= "\65533"
+    , testCase "runShellCommandCapturedFor stops a hung command" $ do
+        result <-
+          timeout
+            5000000
+            (runShellCommandCapturedFor 1 "/" "printf before; sleep 5")
+        case result of
+          Nothing -> assertFailure "the timed-out capture did not return"
+          Just (Left message) -> assertFailure message
+          Just (Right (captured, timedOut)) -> do
+            timedOut @?= True
+            capturedStdout captured @?= BS8.pack "before"
+            capturedExitCode captured @?= ExitFailure 124
     , testCase "commands run in the requested working directory" $
         withTemporaryDirectory "hutian-shell-cwd" $ \directory -> do
           path <- temporaryFilePath "hutian-shell-pwd"

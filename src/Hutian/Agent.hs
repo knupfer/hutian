@@ -95,6 +95,8 @@ data RuntimeEnv = RuntimeEnv
   , envToolCatalogs :: ToolCatalogCache
   -- | The byte budget for one model-visible tool result.
   , envMaxToolResultBytes :: Int
+  -- | The limit for one foreground shell command, in seconds.
+  , envShellTimeoutSeconds :: Int
   -- | Structured session recording, if the user requested a transcript.
   , envTranscript :: Maybe Transcript
   -- | How turns present their activity. Batch runs use the silent output.
@@ -238,6 +240,8 @@ toolRuntime env context =
     , toolRuntimeContext = context
     , toolRuntimeVerbosity = settingVerbosity (envSettings env)
     , toolRuntimeMaxToolResultBytes = envMaxToolResultBytes env
+    , toolRuntimeShellTimeoutSeconds = envShellTimeoutSeconds env
+    , toolRuntimeInterrupt = Just (envInterrupt env)
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
     , toolRuntimeTranscript = envTranscript env

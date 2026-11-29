@@ -31,6 +31,7 @@ import Hutian.Mcp
   )
 import Hutian.Output (interactiveOutput, silentOutput)
 import Hutian.Policy (ToolPolicy (..))
+import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Catalog
   ( McpServer (..)
   , mcpSessionIdFromString
@@ -220,6 +221,8 @@ tests =
                         , toolRuntimeContext = MainContext
                         , toolRuntimeVerbosity = VerbosityNormal
                         , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
+                        , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
+                        , toolRuntimeInterrupt = Nothing
                         , toolRuntimeOutput = interactiveOutput
                         , toolRuntimeMcpSessions = mcpSessions
                         , toolRuntimeTranscript = Nothing
@@ -289,6 +292,8 @@ tests =
                           , toolRuntimeContext = MainContext
                           , toolRuntimeVerbosity = VerbosityHigh
                           , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
+                          , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
+                          , toolRuntimeInterrupt = Nothing
                           , toolRuntimeOutput = silentOutput
                           , toolRuntimeMcpSessions = mcpSessions
                           , toolRuntimeTranscript = Nothing
