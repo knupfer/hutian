@@ -45,6 +45,7 @@ import Hutian.Llm
   , SystemPrompt (..)
   , runLlmContinuation
   , runLlmWithTools
+  , systemPromptFor
   )
 import Hutian.Llm.Loop (LlmLoop (..), runToolLoopWithResult)
 import Hutian.Mcp (McpSessionCache, discoverMcpServers)
@@ -297,7 +298,7 @@ runAgent env output parent presentation agentName agent prompt = do
   when (settingVerbosity (envSettings env) == VerbosityHigh) $ do
     outputPresent
       output
-      (PresentSystemPrompt childContext (agentSystemPrompt agent))
+      (PresentSystemPrompt childContext (systemPromptFor subagentSettings))
     outputPresent
       output
       ( PresentToolDefinitions

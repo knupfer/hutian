@@ -484,7 +484,7 @@ unitTests =
             case KeyMap.lookup "tools" body of
               Just (Array tools) ->
                 map toolName (Vector.toList tools)
-                  @?= ["shell", "shell_background", "jobs", "job_output", "job_kill", "parallel"]
+                  @?= ["shell", "shell_background", "jobs", "job_output", "job_kill"]
               other -> assertFailure ("missing tools: " ++ show other)
           other -> assertFailure ("unexpected request body: " ++ show other)
     , testCase "chat request body advertises the shell tool in ask mode" $
@@ -492,6 +492,26 @@ unitTests =
           Object body -> do
             assertBool "ask mode should advertise tools" (KeyMap.member "tools" body)
             KeyMap.lookup "tool_choice" body @?= Just (String "auto")
+          other -> assertFailure ("unexpected request body: " ++ show other)
+    , testCase "chat requests with tools state the concurrency contract" $ do
+        text <-
+          systemContentFor
+            (testSettings ChatApi (shellTools ToolAllow) "test-model" "system rules")
+        assertBool "the configured prompt is kept" ("system rules" `isInfixOf` text)
+        assertBool "the concurrency rule is added" ("run concurrently" `isInfixOf` text)
+    , testCase "chat requests without tools do not add the concurrency rule" $
+        systemContentFor
+          (testSettings ChatApi (shellTools ToolDeny) "test-model" "system rules")
+          >>= (@?= "system rules")
+    , testCase "completion requests do not add the concurrency rule" $
+        case
+            requestBodyFor
+              (testSettings CompletionApi (shellTools ToolAllow) "test-model" "system rules")
+              emptyConversation
+              "hello" of
+          Object body ->
+            KeyMap.lookup "prompt" body
+              @?= Just (String "System: system rules\n\nUser: hello\n\nAssistant:")
           other -> assertFailure ("unexpected request body: " ++ show other)
     , testCase "chat request body omits the shell tool when denied" $
         case requestBodyFor (testSettings ChatApi (shellTools ToolDeny) "test-model" "") emptyConversation "hello" of
@@ -679,6 +699,25 @@ prop_extractError text =
 containsText :: String -> Value -> Bool
 containsText needle (String text) = Text.pack needle `Text.isInfixOf` text
 containsText _ _ = False
+
+-- | The system message content of a request, with the usual failure messages
+-- for a body that does not have the expected chat shape.
+systemContentFor :: LlmSettings -> IO String
+systemContentFor settings =
+  case requestBodyFor settings emptyConversation "hello" of
+    Object body ->
+      case KeyMap.lookup "messages" body of
+        Just (Array messages) ->
+          case Vector.toList messages of
+            Object systemMessage : _ ->
+              case KeyMap.lookup "content" systemMessage of
+                Just (String content) -> pure (Text.unpack content)
+                other -> failWith ("unexpected system content: " ++ show other)
+            other -> failWith ("unexpected messages: " ++ show other)
+        other -> failWith ("missing messages: " ++ show other)
+    other -> failWith ("unexpected request body: " ++ show other)
+  where
+    failWith message = assertFailure message >> pure ""
 
 assertUrlRejected :: String -> IO ()
 assertUrlRejected url =

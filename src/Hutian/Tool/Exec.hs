@@ -12,9 +12,8 @@ module Hutian.Tool.Exec
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, displayException, throwIO, try)
+import Control.Monad (foldM, forM, forM_, when)
 import Data.Aeson (Value)
-import Control.Monad (forM, when)
-import Data.List (intercalate)
 import Hutian.Console (consoleWriteErrorLine)
 import Hutian.Conversation
   ( Conversation
@@ -23,7 +22,7 @@ import Hutian.Conversation
   , abortedToolMessage
   , appendToolResult
   )
-import Hutian.Context (TurnContext (MainContext), pathPrefix)
+import Hutian.Context (TurnContext (MainContext), askLabel, subagentContext)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( jobKillResult
@@ -106,14 +105,14 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeMcpSessions :: McpSessionCache
   -- | Structured recording, independent of what the terminal displays.
   , toolRuntimeTranscript :: Maybe Transcript
-  -- | The output sink is explicit so a parallel call can run a nested agent
+  -- | The output sink is explicit so a batched call can run a nested agent
   -- without presenting its live output.
   , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
   , toolRuntimeHandler :: Output -> String -> String -> HandlerConfig -> String -> IO (Either String String)
   }
 
--- | Run each requested call in order with a shell-only policy. This preserves
--- the shell tool entry point used by tests and direct callers.
+-- | Run the requested calls with a shell-only policy. This preserves the shell
+-- tool entry point used by tests and direct callers.
 runToolCalls :: JobRuntime -> FilePath -> ToolPolicy -> Conversation -> [ToolCall] -> IO (ToolRun, Conversation)
 runToolCalls jobs workingDirectory policy conversation calls = do
   mcpSessions <- newMcpSessionCache
@@ -135,9 +134,8 @@ runToolCalls jobs workingDirectory policy conversation calls = do
     conversation
     calls
 
--- | Run each requested call in order using the full tool configuration. Once a
--- call aborts the turn, the remaining calls get an error result instead of
--- running.
+-- | Run the requested calls using the full tool configuration. A turn's calls
+-- run concurrently, but their results keep the request order.
 runToolCallsWith :: ToolRuntime -> ToolCatalog -> Conversation -> [ToolCall] -> IO (ToolRun, Conversation)
 runToolCallsWith runtime catalog =
   runToolCallsPlanned (planToolWith catalog) runtime
@@ -154,28 +152,213 @@ planDisplayName plan call =
       mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
     _ -> toolCallName call
 
+-- | Dispatch a turn's calls. One call keeps the live, streaming path; a batch
+-- collects every approval first and presents its results once all calls have
+-- finished.
 runToolCallsPlanned
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
   -> Conversation
   -> [ToolCall]
   -> IO (ToolRun, Conversation)
-runToolCallsPlanned planner runtime = go ToolsCompleted
+runToolCallsPlanned _ _ conversation [] = pure (ToolsCompleted, conversation)
+runToolCallsPlanned planner runtime conversation [call] =
+  runToolCall planner runtime conversation call
+runToolCallsPlanned planner runtime conversation calls =
+  runToolCallBatch planner runtime conversation calls
+
+-- | One call in a batch and the approval collected for it before the batch
+-- started.
+data BatchItem = BatchItem
+  { batchItemCall :: ToolCall
+  , batchItemPlan :: ToolPlan
+  , batchItemDecision :: Maybe ToolApproval
+  }
+
+-- | One finished call. The name and text are both shown to the reader and fed
+-- back to the model, so they are computed once.
+data BatchResult = BatchResult
+  { batchResultName :: String
+  , batchResultText :: String
+  }
+
+-- | Run every call in one turn concurrently. Approvals are collected first, so
+-- prompts cannot race. Results are appended and presented in request order
+-- even though the calls finish in any order.
+runToolCallBatch
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> Conversation
+  -> [ToolCall]
+  -> IO (ToolRun, Conversation)
+runToolCallBatch planner runtime conversation calls = do
+  let output = toolRuntimeOutput runtime
+      context = toolRuntimeContext runtime
+  items <- collectBatchApprovals planner output context calls
+  if any ((== Just ToolAborted) . batchItemDecision) items
+    then abortBatch runtime conversation items
+    else do
+      mapM_ (previewBatchCall output context) items
+      results <- mapConcurrentlyOrdered (map (runBatchCall runtime) items)
+      presentBatchResults runtime results
+      let conversation' =
+            foldl
+              ( \current (item, result) ->
+                  appendToolResult
+                    (toolCallId (batchItemCall item))
+                    (batchResultText result)
+                    current
+              )
+              conversation
+              (zip items results)
+      pure (ToolsCompleted, conversation')
+
+-- | Plan every call and ask for each approval in request order. An abort stops
+-- the questions; the remaining calls are reported as aborted without running.
+collectBatchApprovals
+  :: (ToolCall -> ToolPlan)
+  -> Output
+  -> TurnContext
+  -> [ToolCall]
+  -> IO [BatchItem]
+collectBatchApprovals planner output context calls = go [] (map planned calls)
   where
-    go status conversation [] = pure (status, conversation)
-    go ToolsAborted conversation (call : rest) = do
-      let displayName = planDisplayName (planner call) call
-      recordTool runtime
-        (TranscriptToolRequest (toolRuntimeContext runtime) displayName call)
+    planned call = (call, planner call)
+    go acc [] = pure (reverse acc)
+    go acc ((call, plan) : rest) = do
+      decision <-
+        case plan of
+          PlanExecute AskUser action ->
+            Just <$> confirmActionFor output context call action
+          _ -> pure Nothing
+      let item = BatchItem call plan decision
+      case decision of
+        Just ToolAborted ->
+          pure (reverse (item : acc) ++ pending rest)
+        _ -> go (item : acc) rest
+    pending = map (\(call, plan) -> BatchItem call plan Nothing)
+
+-- | Record and append an aborted result for every call without running any.
+abortBatch :: ToolRuntime -> Conversation -> [BatchItem] -> IO (ToolRun, Conversation)
+abortBatch runtime conversation items = do
+  conversation' <- foldM (abortOne (toolRuntimeContext runtime)) conversation items
+  pure (ToolsAborted, conversation')
+  where
+    abortOne context current item = do
+      let call = batchItemCall item
+          displayName = planDisplayName (batchItemPlan item) call
+      recordTool runtime (TranscriptToolRequest context displayName call)
+      case batchItemDecision item of
+        Just decision ->
+          recordTool runtime (TranscriptToolDecision context (toolCallId call) decision)
+        Nothing -> pure ()
       recordTool runtime
         ( TranscriptToolResult
-            (toolRuntimeContext runtime)
+            context
             (ToolResult (toolCallId call) displayName ToolFailed abortedToolMessage)
         )
-      go ToolsAborted (appendToolResult (toolCallId call) abortedToolMessage conversation) rest
-    go ToolsCompleted conversation (call : rest) = do
-      (status, conversation') <- runToolCall planner runtime conversation call
-      go status conversation' rest
+      pure (appendToolResult (toolCallId call) abortedToolMessage current)
+
+-- | Show the start of an action that runs without an approval prompt. Approval
+-- prompts present their own command or arguments, so this only covers the
+-- immediate path.
+presentActionStart :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ()
+presentActionStart output context call action =
+  case action of
+    RunShell _ command ->
+      outputPresent output (PresentToolCommand context (toolCallName call) command)
+    FetchUrl url ->
+      outputPresent output (PresentToolCommand context "webfetch" url)
+    CallMcp server tool arguments ->
+      presentMcpArguments
+        output
+        context
+        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
+        arguments
+    ListJobs ->
+      outputPresent output (PresentToolLabel context "jobs")
+    ReadJobOutput {} ->
+      outputPresent output (PresentToolLabel context "job_output")
+    KillJob {} ->
+      outputPresent output (PresentToolLabel context "job_kill")
+    RunSubagent {} -> pure ()
+
+-- | Show an automatic call before the batch starts. Calls that needed approval
+-- were already shown by the prompt. A subagent prompt is shown here because the
+-- batched subagent runs with a silent output sink.
+previewBatchCall :: Output -> TurnContext -> BatchItem -> IO ()
+previewBatchCall output context item =
+  case (batchItemDecision item, batchItemPlan item) of
+    (Nothing, PlanExecute _ action) -> do
+      presentActionStart output context (batchItemCall item) action
+      case action of
+        RunSubagent agent prompt ->
+          outputPresent
+            output
+            ( PresentSubagentPrompt
+                (askLabel (subagentContext context (subagentName agent)))
+                prompt
+            )
+        _ -> pure ()
+    _ -> pure ()
+
+-- | Run one call with its collected approval and suppress its live output. The
+-- outer batch presents the ordered results after every call has finished.
+runBatchCall
+  :: ToolRuntime
+  -> BatchItem
+  -> IO BatchResult
+runBatchCall runtime item = do
+  let call = batchItemCall item
+      plan = batchItemPlan item
+      innerRuntime =
+        runtime
+          { toolRuntimeOutput = batchOutput (batchItemDecision item)
+          }
+  outcome <-
+    try
+      ( do
+          (_, conversation) <-
+            runToolCallWithPlan innerRuntime [] call plan
+          pure (callResultText call conversation)
+      )
+      :: IO (Either SomeException String)
+  pure
+    BatchResult
+      { batchResultName = planDisplayName plan call
+      , batchResultText =
+          either
+            (\exception -> "tool error: " ++ displayException exception)
+            id
+            outcome
+      }
+  where
+    batchOutput (Just decision) =
+      silentOutput
+        { outputConfirmToolCommand = \_ _ _ -> pure decision
+        , outputConfirmApproval = pure decision
+        }
+    batchOutput Nothing = silentOutput
+
+-- | Print one labelled result per call in request order.
+presentBatchResults :: ToolRuntime -> [BatchResult] -> IO ()
+presentBatchResults runtime results = do
+  let output = toolRuntimeOutput runtime
+      context = toolRuntimeContext runtime
+      showOutputBody =
+        outputBodyVisible
+          (modeToolOutput (renderMode (toolRuntimeVerbosity runtime) context))
+  forM_ results $ \result -> do
+    outputPresent
+      output
+      (PresentResultLabel context (batchResultName result) ToolOutput)
+    when showOutputBody (outputPresent output (PresentTextBlock (batchResultText result)))
+
+callResultText :: ToolCall -> Conversation -> String
+callResultText call conversation =
+  case [text | ToolResultEntry callId text <- conversation, callId == toolCallId call] of
+    text : _ -> text
+    [] -> "tool error: the tool call produced no result"
 
 runToolCall
   :: (ToolCall -> ToolPlan)
@@ -184,16 +367,15 @@ runToolCall
   -> ToolCall
   -> IO (ToolRun, Conversation)
 runToolCall planner runtime conversation call =
-  runToolCallWithPlan planner runtime conversation call (planner call)
+  runToolCallWithPlan runtime conversation call (planner call)
 
 runToolCallWithPlan
-  :: (ToolCall -> ToolPlan)
-  -> ToolRuntime
+  :: ToolRuntime
   -> Conversation
   -> ToolCall
   -> ToolPlan
   -> IO (ToolRun, Conversation)
-runToolCallWithPlan planner runtime conversation call plan = do
+runToolCallWithPlan runtime conversation call plan = do
   recordTool runtime (TranscriptToolRequest context transcriptName call)
   case plan of
     PlanRefuse message -> refuse message
@@ -264,25 +446,9 @@ runToolCallWithPlan planner runtime conversation call plan = do
 
     -- Show a call before it runs. Approval-capable actions show their own label
     -- inside 'confirmAction', so this only handles the immediate path.
-    describeAction action =
-      case action of
-        RunShell _ command ->
-          present (PresentToolCommand context (toolCallName call) command)
-        FetchUrl url ->
-          present (PresentToolCommand context "webfetch" url)
-        CallMcp server tool arguments ->
-          presentMcpArguments
-            output
-            context
-            (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
-            arguments
-        ListJobs -> present (PresentToolLabel context "jobs")
-        ReadJobOutput {} -> present (PresentToolLabel context "job_output")
-        KillJob {} -> present (PresentToolLabel context "job_kill")
-        RunSubagent {} -> pure ()
-        Parallel {} -> present (PresentToolLabel context "parallel")
+    describeAction = presentActionStart output context call
 
-    confirmAction = confirmActionFor output context "" call
+    confirmAction = confirmActionFor output context call
 
     deniedMessage action =
       case action of
@@ -301,16 +467,6 @@ runToolCallWithPlan planner runtime conversation call plan = do
         FetchUrl url -> runWebfetchTool url
         RunSubagent agent prompt -> runSubagentTool agent prompt
         CallMcp server tool arguments -> runMcpTool server tool arguments
-        Parallel calls -> runParallelAction calls
-
-    runParallelAction calls = do
-      (status, text) <- runParallelTool planner runtime calls
-      case status of
-        ToolsAborted -> aborted
-        ToolsCompleted -> do
-          present (PresentResultLabel context "parallel" ToolOutput)
-          when showOutputBody (present (PresentTextBlock text))
-          finishRaw text
 
     runPlanned mode command =
       case mode of
@@ -404,182 +560,26 @@ presentMcpArguments output context displayName arguments =
     output
     (PresentToolArguments context displayName (jsonText arguments))
 
--- | Ask for one action's approval. The normal executor and the parallel
--- executor share this, so a batched call is approved exactly like a direct one.
--- The prefix nests the label of a batched call under the parallel tool.
-confirmActionFor :: Output -> TurnContext -> String -> ToolCall -> ToolAction -> IO ToolApproval
-confirmActionFor output context prefix call action =
+-- | Ask for one action's approval. A batched call is approved exactly like a
+-- direct one.
+confirmActionFor :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ToolApproval
+confirmActionFor output context call action =
   case action of
     RunShell _ command ->
-      outputConfirmToolCommand output context (prefix ++ toolCallName call) command
+      outputConfirmToolCommand output context (toolCallName call) command
     FetchUrl url ->
-      outputConfirmToolCommand output context (prefix ++ "webfetch") url
+      outputConfirmToolCommand output context "webfetch" url
     CallMcp server tool arguments -> do
       presentMcpArguments
         output
         context
-        (prefix ++ mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
+        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
         arguments
       outputConfirmApproval output
     KillJob {} -> do
-      outputPresent output (PresentToolLabel context (prefix ++ "job_kill"))
+      outputPresent output (PresentToolLabel context "job_kill")
       outputConfirmApproval output
     _ -> pure ToolApproved
-
--- | One planned call in a parallel batch and the decision collected for it.
-data ParallelItem = ParallelItem
-  { parallelItemCall :: ToolCall
-  , parallelItemPlan :: ToolPlan
-  , parallelItemDecision :: Maybe ToolApproval
-  }
-
--- | The label prefix for a call nested under the parallel tool.
-parallelPrefix :: String
-parallelPrefix = "parallel."
-
--- | Run a parallel batch. Approvals are collected before any call starts, so
--- prompts cannot race. A refused or denied call becomes an error entry in its
--- own slot; an aborted approval aborts the whole batch.
-runParallelTool
-  :: (ToolCall -> ToolPlan)
-  -> ToolRuntime
-  -> [ToolCall]
-  -> IO (ToolRun, String)
-runParallelTool planner runtime calls = do
-  let output = toolRuntimeOutput runtime
-      context = toolRuntimeContext runtime
-  items <-
-    forM calls $ \inner -> do
-      let plan = planner inner
-      decision <-
-        case plan of
-          PlanExecute AskUser action ->
-            Just <$> confirmActionFor output context parallelPrefix inner action
-          _ -> pure Nothing
-      pure
-        ParallelItem
-          { parallelItemCall = inner
-          , parallelItemPlan = plan
-          , parallelItemDecision = decision
-          }
-  if any ((== Just ToolAborted) . parallelItemDecision) items
-    then pure (ToolsAborted, "")
-    else do
-      mapM_ (previewParallelCall output context) items
-      results <-
-        mapConcurrentlyOrdered
-          (map (runParallelCall planner runtime) items)
-      pure (ToolsCompleted, parallelResultText results)
-
--- | Show an automatic call before the batch starts so the reader can see what
--- runs. Calls that needed approval were already shown by the approval prompt.
-previewParallelCall :: Output -> TurnContext -> ParallelItem -> IO ()
-previewParallelCall output context item =
-  case (parallelItemDecision item, parallelItemPlan item) of
-    (Nothing, PlanExecute _ action) -> present action
-    _ -> pure ()
-  where
-    call = parallelItemCall item
-    present action =
-      case action of
-        RunShell _ command ->
-          outputPresent
-            output
-            (PresentToolCommand context (parallelPrefix ++ toolCallName call) command)
-        FetchUrl url ->
-          outputPresent
-            output
-            (PresentToolCommand context (parallelPrefix ++ "webfetch") url)
-        CallMcp server tool arguments ->
-          presentMcpArguments
-            output
-            context
-            ( parallelPrefix
-                ++ mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
-            )
-            arguments
-        ListJobs ->
-          outputPresent output (PresentToolLabel context (parallelPrefix ++ "jobs"))
-        ReadJobOutput {} ->
-          outputPresent
-            output
-            (PresentToolLabel context (parallelPrefix ++ "job_output"))
-        KillJob {} ->
-          outputPresent output (PresentToolLabel context (parallelPrefix ++ "job_kill"))
-        RunSubagent agent prompt ->
-          outputPresent
-            output
-            ( PresentSubagentPrompt
-                ( pathPrefix context
-                    ++ parallelPrefix
-                    ++ subagentName agent
-                    ++ ".ask"
-                )
-                prompt
-            )
-        Parallel {} -> pure ()
-
--- | Run one inner call with its already-collected approval decision. Live
--- presentation is suppressed; the outer call prints the ordered results after
--- every nested call has finished.
-runParallelCall
-  :: (ToolCall -> ToolPlan)
-  -> ToolRuntime
-  -> ParallelItem
-  -> IO (String, String)
-runParallelCall planner runtime item = do
-  let inner = parallelItemCall item
-      plan = parallelItemPlan item
-      innerRuntime =
-        runtime
-          { toolRuntimeOutput = approvalOutput (parallelItemDecision item)
-          }
-      displayName = planDisplayName plan inner
-  outcome <-
-    try
-      ( do
-          (_, conversation) <-
-            runToolCallWithPlan
-              planner
-              innerRuntime
-              []
-              inner
-              plan
-          pure (parallelCallText inner conversation)
-      )
-      :: IO (Either SomeException String)
-  pure
-    ( displayName
-    , either
-        (\exception -> "tool error: " ++ displayException exception)
-        id
-        outcome
-    )
-  where
-    approvalOutput (Just approval) =
-      silentOutput
-        { outputConfirmToolCommand = \_ _ _ -> pure approval
-        , outputConfirmApproval = pure approval
-        }
-    approvalOutput Nothing = silentOutput
-
-parallelCallText :: ToolCall -> Conversation -> String
-parallelCallText call conversation =
-  case [text | ToolResultEntry callId text <- conversation, callId == toolCallId call] of
-    text : _ -> text
-    [] -> "tool error: parallel call produced no result"
-
--- | One labelled block per call, in request order. The label says "Result" and
--- names the call, so it cannot be mistaken for a list marker in the tool output.
-parallelResultText :: [(String, String)] -> String
-parallelResultText = intercalate "\n" . zipWith one [1 :: Int ..]
-  where
-    one index (name, text) =
-      "Result " ++ show index ++ " (" ++ name ++ "):\n" ++ withNewline text
-    withNewline text
-      | null text = "(no output)\n"
-      | last text == '\n' = text
-      | otherwise = text ++ "\n"
 
 -- | Run every action and return its result in the original order. All threads
 -- are joined before an exception is rethrown, so one failed call cannot leave

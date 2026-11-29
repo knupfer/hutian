@@ -7,6 +7,7 @@
 module Hutian.Llm.Request
   ( requestBodyFor
   , continuationBodyFor
+  , systemPromptFor
   ) where
 
 import Data.Aeson (object, (.=))
@@ -34,7 +35,7 @@ requestBodyFor :: LlmSettings -> Conversation -> String -> Aeson.Value
 requestBodyFor settings conversation prompt =
   bodyFor settings messages completionText
   where
-    system = unSystemPrompt (settingSystemPrompt settings)
+    system = systemPromptFor settings
     messages = requestMessages system conversation prompt
     completionText = completionPrompt system conversation prompt
 
@@ -43,9 +44,37 @@ continuationBodyFor :: LlmSettings -> Conversation -> Aeson.Value
 continuationBodyFor settings conversation =
   bodyFor settings messages completionText
   where
-    system = unSystemPrompt (settingSystemPrompt settings)
+    system = systemPromptFor settings
     messages = continuationMessages system conversation
     completionText = completionContinuationPrompt system conversation
+
+-- | The system prompt a request carries. Chat requests that advertise tools
+-- also carry the rule that makes same-message calls concurrent.
+systemPromptFor :: LlmSettings -> String
+systemPromptFor settings
+  | advertisesTools settings = appendToolConcurrencyNote base
+  | otherwise = base
+  where
+    base = unSystemPrompt (settingSystemPrompt settings)
+
+advertisesTools :: LlmSettings -> Bool
+advertisesTools settings =
+  case apiFor (settingUrl settings) of
+    ChatApi -> not (null (toolDefinitionsFor (settingTools settings)))
+    CompletionApi -> False
+
+appendToolConcurrencyNote :: String -> String
+appendToolConcurrencyNote system
+  | null system = toolConcurrencyNote
+  | otherwise = system ++ "\n\n" ++ toolConcurrencyNote
+
+-- | The executor runs every call in one assistant message concurrently. The
+-- model must therefore keep dependent calls in separate messages.
+toolConcurrencyNote :: String
+toolConcurrencyNote =
+  "Tool calls in one assistant message run concurrently. "
+    ++ "Only call independent tools together; a call that depends on another "
+    ++ "call's result must wait for the next message."
 
 -- | The endpoint decides which message shape is sent; the model, tools, and
 -- system prompt always come from the same settings value.

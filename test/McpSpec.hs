@@ -5,7 +5,7 @@ module McpSpec (tests) where
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, bracket, catch, finally)
-import Data.Aeson (Value, object, (.=))
+import Data.Aeson (object, (.=))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -264,7 +264,7 @@ tests =
             [server]
         discovered @?= [McpServer server [] Nothing]
         readIORef logs >>= (@?= [])
-    , testCase "parallel MCP calls to one server are serialized" $
+    , testCase "same-turn MCP calls to one server are serialized" $
         withConcurrentMcpUpstream $ \port _ maxActive -> do
           let server =
                 McpServerConfig
@@ -277,7 +277,7 @@ tests =
           case discovered of
             [_] -> do
               writeIORef maxActive 0
-              withTemporaryDirectory "hutian-mcp-parallel" $ \directory ->
+              withTemporaryDirectory "hutian-mcp-batch" $ \directory ->
                 withJobRuntime directory directory $ \jobs -> do
                   mcpSessions <- newMcpSessionCache
                   let runtime =
@@ -296,40 +296,29 @@ tests =
                         withMcpServers
                           discovered
                           (toolCatalog (defaultToolConfig {toolMcp = [server]}))
-                      call =
+                      call callId query =
                         ToolCall
-                          "call-1"
-                          "parallel"
-                          ( jsonText
-                              ( object
-                                  [ "calls"
-                                      .= [ mcpSearchCall "one"
-                                         , mcpSearchCall "two"
-                                         ]
-                                  ]
-                              )
-                          )
+                          callId
+                          "mcp__demo__search"
+                          (jsonText (object ["query" .= (query :: String)]))
                   (_, conversation) <-
-                    runToolCallsWith runtime catalog emptyConversation [call]
-                  case reverse conversation of
-                    ToolResultEntry _ output : _ ->
-                      assertBool
-                        "both results are returned in order"
-                        ( ( "Result 1 (mcp.demo.search):\nFound results\n\n"
-                              ++ "Result 2 (mcp.demo.search):\nFound results\n"
+                    runToolCallsWith
+                      runtime
+                      catalog
+                      emptyConversation
+                      [call "call-1" "one", call "call-2" "two"]
+                  case conversation of
+                    [ ToolResultEntry "call-1" first,
+                      ToolResultEntry "call-2" second
+                      ] ->
+                        assertBool
+                          "both results are returned in order"
+                          ( "Found results" `isInfixOf` first
+                              && "Found results" `isInfixOf` second
                           )
-                            `isInfixOf` output
-                        )
-                    _ -> assertFailure "parallel MCP test did not record a result"
-            _ -> assertFailure "parallel MCP discovery did not return one server"
+                    _ -> assertFailure "MCP batch test did not record both results"
+            _ -> assertFailure "MCP discovery did not return one server"
           readIORef maxActive >>= (@?= 1)
-    ]
-
-mcpSearchCall :: String -> Value
-mcpSearchCall query =
-  object
-    [ "tool" .= ("mcp__demo__search" :: String)
-    , "arguments" .= object ["query" .= query]
     ]
 
 -- * Fake MCP server

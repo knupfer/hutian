@@ -86,13 +86,6 @@ building.
 - `shell`: `shell`, `shell_background`, `jobs`, `job_output`, and `job_kill`. In
   `"ask"` mode, listing jobs and reading logs are free; starting and stopping
   jobs need approval.
-- `parallel`: runs independent tool calls in parallel and returns their outputs
-  in the order requested. Any advertised tool except `parallel` itself can be
-  batched; its `tool` field is an enum of their names. Each call and its
-  arguments are shown before the batch starts, then the labelled results
-  follow. It blocks until every call finishes; use `shell_background` for
-  detached processes. Approval questions are collected before the batch starts,
-  and subagents in a batch deny tools configured as `"ask"`.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
 - `subagent`: names mapped to subagents, each with a `model`, a `description`, a
   `systemPrompt`, and its own `tools`. Each is advertised as its own tool named
@@ -103,6 +96,14 @@ building.
   advertises them as `mcp__<server>__<tool>` (prompts show
   `mcp.<server>.<tool>`). Each server has a `url`, a `policy`, and a `handlers`
   map; see [Tool result handlers](#tool-result-handlers).
+
+When the model requests several tool calls in one assistant message, Hutian
+runs them concurrently and appends their results in request order. Calls that
+depend on each other must be split across messages; the system prompt states
+this rule. Approval questions are collected before any call in the batch
+starts, and an abort cancels the whole batch. A subagent or MCP handler inside
+a batch runs with a quiet output sink, so its live output is not interleaved;
+the batch prints one labelled result per call when every call has finished.
 
 MCP tool calls show their JSON arguments with dim JSON highlighting. Error lines
 are bold red when standard error is a terminal.

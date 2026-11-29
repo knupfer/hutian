@@ -177,7 +177,7 @@ reportDuplicate report config tool =
 -- | The latest session id for each server URL, plus one lock per URL. A server
 -- may close an idle session, so recovery replaces the stale id for every later
 -- call instead of re-initializing on each tool call. The per-server lock keeps
--- concurrent parallel calls from using one session at the same time.
+-- concurrent same-turn calls from using one session at the same time.
 data McpSessionCache = McpSessionCache
   { cacheSessions :: MVar (Map.Map String (Maybe McpSessionId))
   , cacheLocks :: MVar (Map.Map String (MVar ()))

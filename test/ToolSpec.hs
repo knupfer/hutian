@@ -8,8 +8,7 @@ import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy.Char8 as LBS8
-import Data.Foldable (toList)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -27,7 +26,7 @@ import Hutian.Jobs
   , maxJobOutputLines
   )
 import Hutian.Jobs.Runtime (JobRuntime, withJobRuntime)
-import Hutian.Json (jsonText, objectField)
+import Hutian.Json (jsonText)
 import Hutian.Mcp (newMcpSessionCache)
 import Hutian.Output (Output (..), interactiveOutput, silentOutput)
 import Hutian.Context (TurnContext (..))
@@ -143,7 +142,7 @@ tests =
           @?= PlanExecute RunNow (RunShell Foreground "  printf 'hi'  ")
     , testCase "tool definitions describe every advertised tool" $
         map toolNameOf toolDefinitions
-          @?= ["shell", "shell_background", "jobs", "job_output", "job_kill", "parallel"]
+          @?= ["shell", "shell_background", "jobs", "job_output", "job_kill"]
     , testCase "the job output description states the applied line limits" $
         assertBool
           "expected the plain numeric limits"
@@ -157,13 +156,12 @@ tests =
               , "job_kill"
               , "webfetch"
               , "cheap"
-              , "parallel"
               ]
-    , testCase "parallel is advertised when only webfetch is enabled" $
+    , testCase "webfetch is advertised when only webfetch is enabled" $
         map
           toolNameOf
           (toolDefinitionsFor (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow})))
-          @?= ["webfetch", "parallel"]
+          @?= ["webfetch"]
     , testCase "the tools block carries the JSON array sent to the model" $ do
         let definitions = toolDefinitionsText configuredTools
         assertBool
@@ -213,7 +211,7 @@ tests =
           @?= PlanRefuse "tool error: unknown tool: cheap"
     , testCase "MCP tools are namespaced and planned with validated arguments" $ do
         map toolNameOf (toolDefinitionsFor mcpToolsConfig)
-          @?= ["mcp__demo__search", "parallel"]
+          @?= ["mcp__demo__search"]
         planToolWith mcpToolsConfig mcpCall
           @?= PlanExecute RunNow (CallMcp demoServer demoSearch (object ["query" .= ("haskell" :: String)]))
         planToolWith
@@ -409,114 +407,18 @@ tests =
         assertBool
           "no handler wrapper text"
           (not ("Results from this tool" `isInfixOf` definitions))
-    , testCase "parallel plans mixed tool calls in order" $
-        planToolWith parallelToolsConfig parallelCall
-          @?= PlanExecute
-            RunNow
-            ( Parallel
-                [ ToolCall "call-1.1" "shell" (jsonText shellArguments)
-                , ToolCall "call-1.2" "cheap" (jsonText subagentArguments)
-                , ToolCall "call-1.3" "mcp__demo__search" (jsonText mcpSearchArguments)
-                ]
-            )
-    , testCase "parallel rejects empty, malformed, and unknown calls" $ do
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[]}")
-          @?= PlanRefuse "tool error: parallel needs at least one call"
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":{}}")
-          @?= PlanRefuse "tool error: calls must be an array"
-        planToolWith parallelToolsConfig (parallelWith "{}")
-          @?= PlanRefuse "tool error: missing array argument: calls"
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[{\"tool\":\"missing\",\"arguments\":{}}]}")
-          @?= PlanRefuse "tool error: parallel cannot run tool: missing"
-        planToolWith
-          parallelToolsConfig
-          (parallelWith "{\"calls\":[{\"tool\":\"parallel\",\"arguments\":{\"calls\":[]}}]}")
-          @?= PlanRefuse "tool error: parallel cannot run tool: parallel"
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[42]}")
-          @?= PlanRefuse "tool error: each parallel call must be a JSON object"
-    , testCase "parallel batches any other tool" $
-        planToolWith parallelToolsConfig (parallelWith "{\"calls\":[{\"tool\":\"jobs\",\"arguments\":{}}]}")
-          @?= PlanExecute RunNow (Parallel [ToolCall "call-1.1" "jobs" (jsonText (object []))])
-    , testCase "parallel enumerates the advertised tool names" $ do
-        parallelToolNames (toolDefinitionsFor parallelToolsConfig)
-          @?= [ "shell"
-              , "shell_background"
-              , "jobs"
-              , "job_output"
-              , "job_kill"
-              , "cheap"
-              , "mcp__demo__search"
-              ]
-        parallelToolNames (toolDefinitionsFor configuredTools)
-          @?= [ "shell"
-              , "shell_background"
-              , "jobs"
-              , "job_output"
-              , "job_kill"
-              , "webfetch"
-              , "cheap"
-              ]
-    , testCase "parallel accepts batches larger than eight calls" $
-        case
-            planToolWith
-              parallelToolsConfig
-              (parallelWith (jsonText (object ["calls" .= nineCalls]))) of
-          PlanExecute RunNow (Parallel calls) -> length calls @?= 9
-          other -> assertFailure ("unexpected plan: " ++ show other)
-    , testCase "parallel returns outputs in request order" $
-        withTemporaryDirectory "hutian-parallel" $ \directory ->
-          withJobRuntime directory directory $ \jobs -> do
-            runtime <- testRuntime directory jobs Nothing silentOutput
-            (_, conversation) <-
-              runParallelTest
-                runtime
-                (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
-                [ shellBatchCall "sleep 0.05; printf first"
-                , shellBatchCall "printf second"
-                ]
-            output <- singleResult conversation
-            assertBool
-              "results keep the request order"
-              ("Result 1 (shell):\nfirst\n\nResult 2 (shell):\nsecond\n" `isInfixOf` output)
-    , testCase "parallel shows each call's arguments before running" $
-        withTemporaryDirectory "hutian-parallel-preview" $ \directory ->
-          withJobRuntime directory directory $ \jobs ->
-            withPseudoTerminalOutput $ \readOutput -> do
-              runtime <- testRuntime directory jobs Nothing interactiveOutput
-              _ <-
-                runToolCallsWith
-                  runtime
-                  (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
-                  emptyConversation
-                  [ parallelCallWith
-                      [ shellBatchCall "printf first"
-                      , shellBatchCall "printf second"
-                      ]
-                  ]
-              output <- readOutput
-              let plain = stripAnsi output
-              assertBool
-                "the calls are nested under parallel"
-                ("parallel.shell" `isInfixOf` plain)
-              assertBool
-                "the first command is shown"
-                ("printf first" `isInfixOf` plain)
-              assertBool
-                "the second command is shown"
-                ("printf second" `isInfixOf` plain)
-    , testCase "parallel subagents run in parallel and deny approval prompts" $
-        withTemporaryDirectory "hutian-parallel-subagents" $ \directory ->
+    , testCase "same-turn calls run concurrently" $
+        withTemporaryDirectory "hutian-batch-concurrent" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             started <- newMVar (0 :: Int)
             gate <- newEmptyMVar
-            decisions <- newIORef ([] :: [ToolApproval])
             runtime <- testRuntime directory jobs Nothing silentOutput
             let concurrentRuntime =
                   runtime
-                    { toolRuntimeSubagent = \output _ prompt -> do
-                        decision <- outputConfirmToolCommand output MainContext "shell" "echo"
-                        atomicModifyIORef' decisions (\seen -> (decision : seen, ()))
-                        count <- modifyMVar started $ \current -> pure (current + 1, current + 1)
+                    { toolRuntimeSubagent = \_ _ prompt -> do
+                        count <-
+                          modifyMVar started $ \current ->
+                            pure (current + 1, current + 1)
                         when (count == 2) (putMVar gate ())
                         readMVar gate
                         pure (Right ("answer " ++ prompt))
@@ -527,36 +429,93 @@ tests =
             outcome <-
               timeout
                 2000000
-                ( runParallelTest
+                ( runToolCallsWith
                     concurrentRuntime
                     catalog
-                    [subagentBatchCall "one", subagentBatchCall "two"]
+                    emptyConversation
+                    [subagentCallWith "call-1" "one", subagentCallWith "call-2" "two"]
                 )
             case outcome of
-              Nothing -> assertFailure "parallel subagents did not run in parallel"
+              Nothing -> assertFailure "same-turn subagents did not run concurrently"
               Just (status, conversation) -> do
                 status @?= ToolsCompleted
-                output <- singleResult conversation
-                assertBool "first answer is present" ("answer one" `isInfixOf` output)
-                assertBool "second answer is present" ("answer two" `isInfixOf` output)
-            readIORef decisions >>= \seen ->
-              assertBool
-                "nested subagents deny ask tools"
-                (not (null seen) && all (== ToolDenied) seen)
-    , testCase "parallel collects approvals before running and keeps denials in place" $
-        withTemporaryDirectory "hutian-parallel-approval" $ \directory ->
+                resultTexts conversation @?= ["answer one", "answer two"]
+    , testCase "a subagent inside a batch denies ask tools" $
+        withTemporaryDirectory "hutian-batch-subagent-deny" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            decisions <- newIORef ([] :: [ToolApproval])
+            runtime <- testRuntime directory jobs Nothing silentOutput
+            let approvingRuntime =
+                  runtime
+                    { toolRuntimeOutput =
+                        silentOutput
+                          { outputConfirmToolCommand = \_ _ _ -> pure ToolApproved
+                          }
+                    , toolRuntimeSubagent = \output _ prompt -> do
+                        decision <-
+                          outputConfirmToolCommand output MainContext "shell" "echo"
+                        atomicModifyIORef' decisions (\seen -> (decision : seen, ()))
+                        pure (Right ("answer " ++ prompt))
+                    }
+                catalog =
+                  toolCatalog
+                    (defaultToolConfig {toolSubagent = [cheapAgent]})
+            _ <-
+              runToolCallsWith
+                approvingRuntime
+                catalog
+                emptyConversation
+                [subagentCallWith "call-1" "one", subagentCallWith "call-2" "two"]
+            readIORef decisions >>= \seen -> do
+              length seen @?= 2
+              assertBool "batched subagents deny ask tools" (all (== ToolDenied) seen)
+    , testCase "same-turn results keep the request order" $
+        withTemporaryDirectory "hutian-batch-order" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            runtime <- testRuntime directory jobs Nothing silentOutput
+            (status, conversation) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                emptyConversation
+                [ shellCallWith "call-1" "sleep 0.05; printf first"
+                , shellCallWith "call-2" "printf second"
+                ]
+            status @?= ToolsCompleted
+            resultTexts conversation @?= ["first", "second"]
+    , testCase "each call is shown before the batch runs" $
+        withTemporaryDirectory "hutian-batch-preview" $ \directory ->
+          withJobRuntime directory directory $ \jobs ->
+            withPseudoTerminalOutput $ \readOutput -> do
+              runtime <- testRuntime directory jobs Nothing interactiveOutput
+              _ <-
+                runToolCallsWith
+                  runtime
+                  (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                  emptyConversation
+                  [ shellCallWith "call-1" "printf first"
+                  , shellCallWith "call-2" "printf second"
+                  ]
+              output <- readOutput
+              let plain = stripAnsi output
+              assertBool "the first command is shown" ("printf first" `isInfixOf` plain)
+              assertBool "the second command is shown" ("printf second" `isInfixOf` plain)
+    , testCase "approvals are collected before any call runs" $
+        withTemporaryDirectory "hutian-batch-approval" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             prompts <- newIORef ([] :: [String])
             let output =
                   silentOutput
                     { outputConfirmToolCommand = \_ _ command -> do
-                        previous <- readIORef prompts
+                        previous <-
+                          atomicModifyIORef'
+                            prompts
+                            (\seen -> (seen ++ [command], seen))
                         unless (null previous) $ do
                           firstExists <- doesFileExist (directory </> "first")
                           assertBool
                             "the first call ran before the second approval"
                             (not firstExists)
-                        writeIORef prompts (previous ++ [command])
                         pure
                           ( if "deny" `isInfixOf` command
                               then ToolDenied
@@ -568,42 +527,64 @@ tests =
                     (defaultToolConfig {toolShell = ToolAsk})
             runtime <- testRuntime directory jobs Nothing output
             (status, conversation) <-
-              runParallelTest
+              runToolCallsWith
                 runtime
                 catalog
-                [shellBatchCall "touch first", shellBatchCall "touch deny-me"]
+                emptyConversation
+                [ shellCallWith "call-1" "touch first"
+                , shellCallWith "call-2" "touch deny-me"
+                ]
             status @?= ToolsCompleted
             doesFileExist (directory </> "first") >>= (@?= True)
             doesFileExist (directory </> "deny-me") >>= (@?= False)
             readIORef prompts >>= (@?= ["touch first", "touch deny-me"])
-            outputText <- singleResult conversation
+            let texts = resultTexts conversation
+            length texts @?= 2
             assertBool
               "the denied slot reports the denial"
-              ( "tool error: the user did not approve the shell command"
-                  `isInfixOf` outputText
-              )
-    , testCase "an aborted parallel approval aborts the whole batch" $
-        withTemporaryDirectory "hutian-parallel-abort" $ \directory ->
+              (any ("did not approve the shell command" `isInfixOf`) texts)
+    , testCase "an aborted approval aborts the whole batch" $
+        withTemporaryDirectory "hutian-batch-abort" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
+            prompts <- newIORef ([] :: [String])
             let output =
                   silentOutput
-                    { outputConfirmToolCommand = \_ _ _ -> pure ToolAborted
+                    { outputConfirmToolCommand = \_ _ command -> do
+                        atomicModifyIORef' prompts (\seen -> (seen ++ [command], ()))
+                        pure
+                          ( if "second" `isInfixOf` command
+                              then ToolAborted
+                              else ToolApproved
+                          )
                     }
                 catalog =
                   toolCatalog
                     (defaultToolConfig {toolShell = ToolAsk})
             runtime <- testRuntime directory jobs Nothing output
             (status, conversation) <-
-              runParallelTest
+              runToolCallsWith
                 runtime
                 catalog
-                [shellBatchCall "touch first", shellBatchCall "touch second"]
+                emptyConversation
+                [ shellCallWith "call-1" "touch first"
+                , shellCallWith "call-2" "touch second"
+                , shellCallWith "call-3" "touch third"
+                ]
             status @?= ToolsAborted
-            conversation @?= [ToolResultEntry "call-1" abortedToolMessage]
+            readIORef prompts
+              >>= (@?= ["touch first", "touch second"])
+            conversation
+              @?= [ ToolResultEntry "call-1" abortedToolMessage
+                  , ToolResultEntry "call-2" abortedToolMessage
+                  , ToolResultEntry "call-3" abortedToolMessage
+                  ]
+            -- The first call was already approved, so it proves an abort stops
+            -- even the calls that could have run.
             doesFileExist (directory </> "first") >>= (@?= False)
             doesFileExist (directory </> "second") >>= (@?= False)
-    , testCase "parallel records each inner call in the transcript" $
-        withTemporaryDirectory "hutian-parallel-transcript" $ \directory ->
+            doesFileExist (directory </> "third") >>= (@?= False)
+    , testCase "each call is recorded in the transcript" $
+        withTemporaryDirectory "hutian-batch-transcript" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             transcript <- openTranscript (directory </> "session")
             let catalog =
@@ -611,22 +592,25 @@ tests =
                     (defaultToolConfig {toolShell = ToolAllow})
             runtime <- testRuntime directory jobs (Just transcript) silentOutput
             _ <-
-              runParallelTest
+              runToolCallsWith
                 runtime
                 catalog
-                [shellBatchCall "printf one", shellBatchCall "printf two"]
+                emptyConversation
+                [ shellCallWith "call-1" "printf one"
+                , shellCallWith "call-2" "printf two"
+                ]
             closeTranscript transcript
             jsonl <- readFile (directory </> "session.jsonl")
-            assertBool "first inner request" $
-              "\"id\":\"call-1.1\"" `isInfixOf` jsonl
-            assertBool "second inner request" $
-              "\"id\":\"call-1.2\"" `isInfixOf` jsonl
-            assertBool "first inner result" $
-              "\"callId\":\"call-1.1\"" `isInfixOf` jsonl
-            assertBool "second inner result" $
-              "\"callId\":\"call-1.2\"" `isInfixOf` jsonl
-    , testCase "parallel keeps the other results when one inner call throws" $
-        withTemporaryDirectory "hutian-parallel-exception" $ \directory ->
+            assertBool "first request" $
+              "\"id\":\"call-1\"" `isInfixOf` jsonl
+            assertBool "second request" $
+              "\"id\":\"call-2\"" `isInfixOf` jsonl
+            assertBool "first result" $
+              "\"callId\":\"call-1\"" `isInfixOf` jsonl
+            assertBool "second result" $
+              "\"callId\":\"call-2\"" `isInfixOf` jsonl
+    , testCase "one failing call does not discard the others" $
+        withTemporaryDirectory "hutian-batch-exception" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             runtime <- testRuntime directory jobs Nothing silentOutput
             let exceptionRuntime =
@@ -640,32 +624,46 @@ tests =
                   toolCatalog
                     (defaultToolConfig {toolSubagent = [cheapAgent]})
             (status, conversation) <-
-              runParallelTest
+              runToolCallsWith
                 exceptionRuntime
                 catalog
-                [subagentBatchCall "boom", subagentBatchCall "fine"]
+                emptyConversation
+                [subagentCallWith "call-1" "boom", subagentCallWith "call-2" "fine"]
             status @?= ToolsCompleted
-            output <- singleResult conversation
-            assertBool "the thrown call is reported" ("boom" `isInfixOf` output)
-            assertBool "the other call still returns" ("fine" `isInfixOf` output)
+            let texts = resultTexts conversation
+            length texts @?= 2
+            assertBool "the thrown call is reported" (any ("boom" `isInfixOf`) texts)
+            assertBool "the other call still returns" ("fine" `isInfixOf` concat texts)
+    , testCase "a refused call does not stop the others" $
+        withTemporaryDirectory "hutian-batch-refuse" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            runtime <- testRuntime directory jobs Nothing silentOutput
+            (status, conversation) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                emptyConversation
+                [ ToolCall "call-1" "missing" "{}"
+                , shellCallWith "call-2" "printf ok"
+                ]
+            status @?= ToolsCompleted
+            resultTexts conversation
+              @?= [ "tool error: unknown tool: missing"
+                  , "ok"
+                  ]
     ]
 
-parallelWith :: String -> ToolCall
-parallelWith = ToolCall "call-1" "parallel"
+shellCallWith :: String -> String -> ToolCall
+shellCallWith callId command =
+  ToolCall callId "shell" (jsonText (object ["command" .= command]))
 
-parallelCallWith :: [Value] -> ToolCall
-parallelCallWith calls =
-  parallelWith (jsonText (object ["calls" .= calls]))
+subagentCallWith :: String -> String -> ToolCall
+subagentCallWith callId prompt =
+  ToolCall callId "cheap" (jsonText (object ["prompt" .= prompt]))
 
-runParallelTest :: ToolRuntime -> ToolCatalog -> [Value] -> IO (ToolRun, Conversation)
-runParallelTest runtime catalog calls =
-  runToolCallsWith runtime catalog emptyConversation [parallelCallWith calls]
-
-singleResult :: Conversation -> IO String
-singleResult conversation =
-  case reverse conversation of
-    ToolResultEntry _ output : _ -> pure output
-    _ -> assertFailure "expected a tool result" >> pure ""
+resultTexts :: Conversation -> [String]
+resultTexts conversation =
+  [text | ToolResultEntry _ text <- conversation]
 
 testRuntime :: FilePath -> JobRuntime -> Maybe Transcript -> Output -> IO ToolRuntime
 testRuntime directory jobs transcript output = do
@@ -683,68 +681,14 @@ testRuntime directory jobs transcript output = do
       , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
       }
 
-shellBatchCall :: String -> Value
-shellBatchCall command =
-  object
-    [ "tool" .= ("shell" :: String)
-    , "arguments" .= object ["command" .= command]
-    ]
-
-subagentBatchCall :: String -> Value
-subagentBatchCall prompt =
-  object
-    [ "tool" .= ("cheap" :: String)
-    , "arguments" .= object ["prompt" .= prompt]
-    ]
-
-mcpBatchCall :: String -> Value
-mcpBatchCall query =
-  object
-    [ "tool" .= ("mcp__demo__search" :: String)
-    , "arguments" .= object ["query" .= query]
-    ]
-
-shellArguments :: Value
-shellArguments = object ["command" .= ("printf hi" :: String)]
-
-subagentArguments :: Value
-subagentArguments = object ["prompt" .= ("go" :: String)]
-
-mcpSearchArguments :: Value
-mcpSearchArguments = object ["query" .= ("haskell" :: String)]
-
-parallelCall :: ToolCall
-parallelCall =
-  parallelCallWith
-    [ shellBatchCall "printf hi"
-    , subagentBatchCall "go"
-    , mcpBatchCall "haskell"
-    ]
-
-nineCalls :: [Value]
-nineCalls = replicate 9 (shellBatchCall "true")
-
-parallelToolsConfig :: ToolCatalog
-parallelToolsConfig =
-  withMcpServers
-    [demoServer]
-    ( toolCatalog
-        ( defaultToolConfig
-            { toolShell = ToolAllow
-            , toolSubagent = [cheapAgent]
-            , toolMcp = [demoServerConfig]
-            }
-        )
-    )
-
 shellCall :: ToolCall
-shellCall = ToolCall "call-1" "shell" "{\"command\":\"ls -la\"}"
+shellCall = shellCallWith "call-1" "ls -la"
 
 webfetchCall :: ToolCall
 webfetchCall = ToolCall "call-1" "webfetch" "{\"url\":\"https://example.test/page\"}"
 
 subagentCall :: ToolCall
-subagentCall = ToolCall "call-1" "cheap" "{\"prompt\":\"summarize this\"}"
+subagentCall = subagentCallWith "call-1" "summarize this"
 
 cheapAgent :: SubagentConfig
 cheapAgent =
@@ -839,21 +783,3 @@ toolNameOf (Object tool) =
         _ -> ""
     _ -> ""
 toolNameOf _ = ""
-
--- | The tool names in the parallel schema's enum.
-parallelToolNames :: [Value] -> [String]
-parallelToolNames definitions =
-  case filter ((== "parallel") . toolNameOf) definitions of
-    definition : _ ->
-      case
-          objectField "function" definition
-            >>= objectField "parameters"
-            >>= objectField "properties"
-            >>= objectField "calls"
-            >>= objectField "items"
-            >>= objectField "properties"
-            >>= objectField "tool"
-            >>= objectField "enum" of
-        Just (Array values) -> [Text.unpack name | String name <- toList values]
-        _ -> []
-    [] -> []

@@ -24,13 +24,6 @@ All notable changes to Hutian are documented here. The format follows
   given, Hutian runs one quiet turn: the positional arguments are the first user
   message (or stdin is read to EOF), `"ask"` tools are denied, and only the main
   agent's final answer is printed to stdout.
-- A `parallel` tool that runs independent tool calls in parallel and returns
-  their outputs in the order requested. Except for `parallel` itself, any
-  advertised tool can be batched, and the `tool` field is an enum of their
-  names. Approval questions are collected before the batch starts, and
-  subagents inside a batch deny tools configured as `"ask"`. It blocks until
-  every call finishes, so background jobs remain the way to detach
-  long-running work.
 - Opt-in session transcripts with the mandatory `output.transcript` option.
   Each session gets a fresh `$XDG_STATE_HOME/hutian/transcripts/<timestamp>/`
   directory, reserved atomically so existing transcripts are never overwritten.
@@ -47,6 +40,11 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Tool calls in one assistant message now run concurrently and their results
+  are appended in request order. Approvals are collected before any call
+  starts, an abort cancels the whole batch, and a subagent or MCP handler in a
+  batch runs quietly while the batch prints one labelled result per call. The
+  system prompt now states that dependent calls must go in separate messages.
 - **Breaking:** positional arguments after the options are now the first user
   message for batch mode, not a command run in the sandbox. Use the model's
   shell tool, or an interactive term-mode command, to run a command. A bare
@@ -71,8 +69,12 @@ All notable changes to Hutian are documented here. The format follows
 - High verbosity prints the exact JSON tool definitions sent in the request
   body, highlighted with the same dim Skylighting JSON style as MCP tool
   arguments, instead of a rendered `# name(params)` summary.
-- `parallel` shows each batched call with its arguments before starting the
-  batch, then prints the labelled results in request order.
+
+### Removed
+
+- The `parallel` tool. Multi-call turns now run concurrently by default, so
+  the wrapper schema, its tool-name enum, and its nested argument format are
+  gone.
 
 ### Fixed
 
