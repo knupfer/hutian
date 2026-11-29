@@ -13,14 +13,20 @@ module Hutian.Mcp
   ) where
 
 import Control.Applicative ((<|>))
+import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar
   ( MVar
   , modifyMVar
   , modifyMVar_
+  , newEmptyMVar
   , newMVar
+  , putMVar
   , readMVar
+  , takeMVar
   , withMVar
   )
+import Control.Exception (SomeException, throwIO, try)
+import Control.Monad (forM)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
@@ -70,10 +76,22 @@ import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (HeaderName, hContentType)
 import Network.HTTP.Types.Status (statusCode)
 
--- | Discover every configured MCP server. A failure is reported through the
--- logger and leaves that server with no advertised tools.
+-- | Discover every configured MCP server concurrently. Results keep the
+-- configuration order so the advertised tool order is stable. A server that
+-- fails to answer does not hold up the others, and an unexpected exception is
+-- rethrown only after every thread has been joined.
 discoverMcpServers :: (String -> IO ()) -> [McpServerConfig] -> IO [McpServer]
-discoverMcpServers report = mapM (discoverServer report)
+discoverMcpServers report configs = do
+  slots <- forM configs $ \config -> do
+    slot <- newEmptyMVar
+    _ <- forkIO $ do
+      outcome <-
+        try (discoverServer report config)
+          :: IO (Either SomeException McpServer)
+      putMVar slot outcome
+    pure slot
+  outcomes <- mapM takeMVar slots
+  mapM (either throwIO pure) outcomes
 
 discoverServer :: (String -> IO ()) -> McpServerConfig -> IO McpServer
 discoverServer report config

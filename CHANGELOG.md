@@ -54,6 +54,10 @@ All notable changes to Hutian are documented here. The format follows
   behind a per-server lock. They share the cached session, and only an expired
   session refresh is serialized, so simultaneous calls share one replacement
   session instead of initializing several.
+- MCP servers are now discovered concurrently, so one slow or unreachable
+  server no longer delays the others at startup or in a subagent.
+- A subagent or result handler discovers its MCP tools once per session and
+  reuses the catalog, instead of initializing every server again on each call.
 - **Breaking:** positional arguments after the options are now the first user
   message for batch mode, not a command run in the sandbox. Use the model's
   shell tool, or an interactive term-mode command, to run a command. A bare

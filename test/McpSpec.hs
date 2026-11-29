@@ -319,6 +319,23 @@ tests =
                     _ -> assertFailure "MCP concurrency test did not record both results"
             _ -> assertFailure "MCP discovery did not return one server"
           readIORef maxActive >>= (@?= 2)
+    , testCase "MCP servers are discovered concurrently" $
+        withConcurrentMcpUpstream $ \port _ maxActive -> do
+          let config name =
+                McpServerConfig
+                  { mcpServerName = name
+                  , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                  , mcpServerPolicy = ToolAllow
+                  , mcpHandlers = HandlerConfigs Map.empty
+                  }
+          writeIORef maxActive 0
+          servers <-
+            discoverMcpServers
+              (\_ -> pure ())
+              [config "a", config "b"]
+          map (mcpServerName . mcpServerConfig) servers
+            @?= ["a", "b"]
+          readIORef maxActive >>= (@?= 2)
     ]
 
 -- * Fake MCP server
@@ -396,6 +413,8 @@ serveManyConcurrent listener requests active maxActive = go
         `finally` (close connection `catch` \(_ :: SomeException) -> pure ())
     respond request
       | "tools/call" `BS.isInfixOf` request =
+          withActive active maxActive (threadDelay 50000 >> pure (responseFor request))
+      | "\"method\":\"initialize\"" `BS.isInfixOf` request =
           withActive active maxActive (threadDelay 50000 >> pure (responseFor request))
       | otherwise = pure (responseFor request)
 

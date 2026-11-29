@@ -64,6 +64,7 @@ import Hutian.Tool.Catalog
   , toolCatalog
   , withMcpServers
   )
+import Hutian.Tool.Catalog.Cache (ToolCatalogCache, cachedToolCatalog)
 import Hutian.Tool.Config
   ( AgentConfig (..)
   , SubagentConfig (..)
@@ -89,6 +90,9 @@ data RuntimeEnv = RuntimeEnv
   , envSettings :: LlmSettings
   , envInterrupt :: InterruptFlag
   , envMcpSessions :: McpSessionCache
+  -- | Discovered subagent and handler catalogs, so each of their MCP servers is
+  -- initialized once per session instead of on every call.
+  , envToolCatalogs :: ToolCatalogCache
   -- | Structured session recording, if the user requested a transcript.
   , envTranscript :: Maybe Transcript
   -- | How turns present their activity. Batch runs use the silent output.
@@ -287,7 +291,15 @@ runAgent
   -> String
   -> IO (Either String String)
 runAgent env output parent presentation agentName agent prompt = do
-  tools <- discoverTools output (agentTools agent)
+  let cacheKey =
+        case presentation of
+          SubagentPromptPresentation -> "subagent:" ++ agentName
+          HandlerPromptPresentation _ -> "handler:" ++ agentName
+  tools <-
+    cachedToolCatalog
+      (envToolCatalogs env)
+      cacheKey
+      (discoverTools output (agentTools agent))
   let childContext = subagentContext parent agentName
       subagentSettings =
         (envSettings env)

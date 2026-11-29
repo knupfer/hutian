@@ -99,6 +99,7 @@ library
       Hutian.Terminal
       Hutian.Tool
       Hutian.Tool.Catalog
+      Hutian.Tool.Catalog.Cache
       Hutian.Tool.Config
       Hutian.Tool.Exec
       Hutian.Transcript
@@ -137,6 +138,7 @@ test-suite hutian-shell-test
   type:             exitcode-stdio-1.0
   main-is:          TestMain.hs
   other-modules:
+      CatalogCacheSpec
       CliSpec
       CommandSpec
       CompletionSpec

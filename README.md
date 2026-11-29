@@ -95,9 +95,10 @@ building.
 - `mcp`: names mapped to MCP servers. Hutian discovers each server's tools and
   advertises them as `mcp__<server>__<tool>` (prompts show
   `mcp.<server>.<tool>`). Each server has a `url`, a `policy`, and a `handlers`
-  map; see [Tool result handlers](#tool-result-handlers). Calls to the same
-  server share its session and run concurrently; an expired session is
-  refreshed once for all of them.
+  map; see [Tool result handlers](#tool-result-handlers). Servers are
+  discovered concurrently, and a subagent or handler discovers its own servers
+  once per session. Calls to the same server share its session and run
+  concurrently; an expired session is refreshed once for all of them.
 
 When the model requests several tool calls in one assistant message, Hutian
 runs them concurrently but presents their output in request order, so the

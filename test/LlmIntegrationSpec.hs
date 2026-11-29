@@ -28,6 +28,7 @@ import Hutian.Llm
   )
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (toolCatalog)
+import Hutian.Tool.Catalog.Cache (newToolCatalogCache)
 import Hutian.Verbosity (Verbosity (..))
 import Hutian.Tool.Config (ToolConfig (..), defaultToolConfig)
 import Hutian.Render (dimTealForeground, grayForeground)
@@ -90,6 +91,7 @@ tests =
         (port, _) <- startFakeServer streamingChunks
         flag <- newInterruptFlag
         mcpSessions <- newMcpSessionCache
+        toolCatalogs <- newToolCatalogCache
         withTemporaryDirectory "hutian-batch" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             let env =
@@ -99,6 +101,7 @@ tests =
                     , envSettings = settingsFor port
                     , envInterrupt = flag
                     , envMcpSessions = mcpSessions
+                    , envToolCatalogs = toolCatalogs
                     , envTranscript = Nothing
                     , envOutput = silentOutput
                     }

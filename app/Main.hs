@@ -49,6 +49,7 @@ import Hutian.Session
 import Hutian.Shell (executableCommands)
 import Hutian.Terminal (promptForInput)
 import Hutian.Tool (toolDefinitionsText)
+import Hutian.Tool.Catalog.Cache (newToolCatalogCache)
 import Hutian.Transcript
   ( SessionInfo (..)
   , TranscriptEvent (..)
@@ -95,6 +96,7 @@ main = do
         interruptFlag <- newInterruptFlag
         installInterruptHandler interruptFlag
         mcpSessions <- newMcpSessionCache
+        toolCatalogs <- newToolCatalogCache
         directory <- jobDirectory
         let withEnvironment jobs = do
               let env =
@@ -104,6 +106,7 @@ main = do
                       , envSettings = settings
                       , envInterrupt = interruptFlag
                       , envMcpSessions = mcpSessions
+                      , envToolCatalogs = toolCatalogs
                       , envTranscript = transcript
                       , envOutput =
                           if interactive then interactiveOutput else silentOutput
