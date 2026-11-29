@@ -2,14 +2,21 @@
 
 module ToolSpec (tests) where
 
-import Control.Concurrent.MVar (modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar)
-import Control.Monad (unless, when)
+import Control.Concurrent.MVar
+  ( modifyMVar
+  , newEmptyMVar
+  , newMVar
+  , putMVar
+  , readMVar
+  , tryPutMVar
+  )
+import Control.Monad (void, when)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy.Char8 as LBS8
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.List (elemIndex, isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Hutian.Conversation
@@ -28,10 +35,11 @@ import Hutian.Jobs
 import Hutian.Jobs.Runtime (JobRuntime, withJobRuntime)
 import Hutian.Json (jsonText)
 import Hutian.Mcp (newMcpSessionCache)
-import Hutian.Output (Output (..), interactiveOutput, silentOutput)
+import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
 import Hutian.Context (TurnContext (..))
 import Hutian.Render (ToolApproval (..))
 import Hutian.Policy (ToolPolicy (..))
+import Hutian.Shell (capturedOutputText)
 import Hutian.Tool
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -440,35 +448,40 @@ tests =
               Just (status, conversation) -> do
                 status @?= ToolsCompleted
                 resultTexts conversation @?= ["answer one", "answer two"]
-    , testCase "a subagent inside a batch denies ask tools" $
-        withTemporaryDirectory "hutian-batch-subagent-deny" $ \directory ->
+    , testCase "a subagent inside a batch asks for its tools" $
+        withTemporaryDirectory "hutian-batch-subagent-ask" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
+            prompts <- newIORef ([] :: [String])
             decisions <- newIORef ([] :: [ToolApproval])
-            runtime <- testRuntime directory jobs Nothing silentOutput
-            let approvingRuntime =
-                  runtime
-                    { toolRuntimeOutput =
-                        silentOutput
-                          { outputConfirmToolCommand = \_ _ _ -> pure ToolApproved
-                          }
-                    , toolRuntimeSubagent = \output _ prompt -> do
-                        decision <-
-                          outputConfirmToolCommand output MainContext "shell" "echo"
-                        atomicModifyIORef' decisions (\seen -> (decision : seen, ()))
-                        pure (Right ("answer " ++ prompt))
+            let output =
+                  silentOutput
+                    { outputConfirmToolCommand = \_ name command -> do
+                        atomicModifyIORef'
+                          prompts
+                          (\seen -> (seen ++ [name ++ " " ++ command], ()))
+                        pure ToolApproved
                     }
                 catalog =
                   toolCatalog
                     (defaultToolConfig {toolSubagent = [cheapAgent]})
+            runtime <- testRuntime directory jobs Nothing output
+            let askingRuntime =
+                  runtime
+                    { toolRuntimeSubagent = \subOutput _ prompt -> do
+                        decision <-
+                          outputConfirmToolCommand subOutput MainContext "shell" "echo"
+                        atomicModifyIORef' decisions (\seen -> (decision : seen, ()))
+                        pure (Right ("answer " ++ prompt))
+                    }
             _ <-
               runToolCallsWith
-                approvingRuntime
+                askingRuntime
                 catalog
                 emptyConversation
                 [subagentCallWith "call-1" "one", subagentCallWith "call-2" "two"]
-            readIORef decisions >>= \seen -> do
-              length seen @?= 2
-              assertBool "batched subagents deny ask tools" (all (== ToolDenied) seen)
+            readIORef prompts >>= (@?= ["shell echo", "shell echo"])
+            readIORef decisions
+              >>= (@?= [ToolApproved, ToolApproved])
     , testCase "same-turn results keep the request order" $
         withTemporaryDirectory "hutian-batch-order" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -483,53 +496,136 @@ tests =
                 ]
             status @?= ToolsCompleted
             resultTexts conversation @?= ["first", "second"]
-    , testCase "each call is shown before the batch runs" $
-        withTemporaryDirectory "hutian-batch-preview" $ \directory ->
-          withJobRuntime directory directory $ \jobs ->
-            withPseudoTerminalOutput $ \readOutput -> do
-              runtime <- testRuntime directory jobs Nothing interactiveOutput
-              _ <-
-                runToolCallsWith
-                  runtime
-                  (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
-                  emptyConversation
-                  [ shellCallWith "call-1" "printf first"
-                  , shellCallWith "call-2" "printf second"
-                  ]
-              output <- readOutput
-              let plain = stripAnsi output
-              assertBool "the first command is shown" ("printf first" `isInfixOf` plain)
-              assertBool "the second command is shown" ("printf second" `isInfixOf` plain)
-    , testCase "approvals are collected before any call runs" $
-        withTemporaryDirectory "hutian-batch-approval" $ \directory ->
+    , testCase "a batch is presented like a serial run" $
+        withTemporaryDirectory "hutian-batch-presentation" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
-            prompts <- newIORef ([] :: [String])
+            events <- newIORef ([] :: [String])
+            runtime <-
+              testRuntime
+                directory
+                jobs
+                Nothing
+                (recordingOutput events (const ToolApproved))
+            _ <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolShell = ToolAllow}))
+                emptyConversation
+                [ shellCallWith "call-1" "sleep 0.05; printf first"
+                , shellCallWith "call-2" "printf second"
+                ]
+            assertComesBefore
+              events
+              "command: shell sleep 0.05; printf first"
+              "output: first"
+            assertComesBefore events "output: first" "command: shell printf second"
+            assertComesBefore events "command: shell printf second" "output: second"
+    , testCase "the front call streams while it runs" $
+        withTemporaryDirectory "hutian-batch-streaming" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            events <- newIORef ([] :: [String])
+            shown <- newEmptyMVar
             let output =
                   silentOutput
-                    { outputConfirmToolCommand = \_ _ command -> do
-                        previous <-
-                          atomicModifyIORef'
-                            prompts
-                            (\seen -> (seen ++ [command], seen))
-                        unless (null previous) $ do
-                          firstExists <- doesFileExist (directory </> "first")
-                          assertBool
-                            "the first call ran before the second approval"
-                            (not firstExists)
-                        pure
-                          ( if "deny" `isInfixOf` command
-                              then ToolDenied
-                              else ToolApproved
-                          )
+                    { outputPresent = \event -> do
+                        atomicModifyIORef'
+                          events
+                          (\seen -> (seen ++ [eventText event], ()))
+                        case event of
+                          PresentChunk "streamed" -> void (tryPutMVar shown ())
+                          _ -> pure ()
                     }
                 catalog =
                   toolCatalog
-                    (defaultToolConfig {toolShell = ToolAsk})
-            runtime <- testRuntime directory jobs Nothing output
+                    (defaultToolConfig {toolSubagent = [cheapAgent]})
+            baseRuntime <- testRuntime directory jobs Nothing output
+            let runtime =
+                  baseRuntime
+                    { toolRuntimeSubagent = \subOutput _ _ -> do
+                        -- The presenter must show this while the call is still
+                        -- running, otherwise the wait below never ends.
+                        outputPresent subOutput (PresentChunk "streamed")
+                        readMVar shown
+                        pure (Right "done")
+                    }
+            outcome <-
+              timeout
+                2000000
+                ( runToolCallsWith
+                    runtime
+                    catalog
+                    emptyConversation
+                    [subagentCallWith "call-1" "one", subagentCallWith "call-2" "two"]
+                )
+            case outcome of
+              Nothing ->
+                assertFailure "the front call's output was not streamed"
+              Just (status, conversation) -> do
+                status @?= ToolsCompleted
+                resultTexts conversation @?= ["done", "done"]
+    , testCase "a later call runs while an earlier approval is pending" $
+        withTemporaryDirectory "hutian-batch-approval-concurrent" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            sibling <- newEmptyMVar
+            let output =
+                  silentOutput
+                    { outputConfirmToolCommand = \_ _ _ -> do
+                        readMVar sibling
+                        pure ToolApproved
+                    }
+                catalog =
+                  toolCatalog
+                    ( defaultToolConfig
+                        { toolShell = ToolAsk
+                        , toolSubagent = [cheapAgent]
+                        }
+                    )
+            baseRuntime <- testRuntime directory jobs Nothing output
+            let runtime =
+                  baseRuntime
+                    { toolRuntimeSubagent = \_ _ prompt -> do
+                        putMVar sibling ()
+                        pure (Right ("answer " ++ prompt))
+                    }
+            outcome <-
+              timeout
+                2000000
+                ( runToolCallsWith
+                    runtime
+                    catalog
+                    emptyConversation
+                    [ shellCallWith "call-1" "printf first"
+                    , subagentCallWith "call-2" "two"
+                    ]
+                )
+            case outcome of
+              Nothing ->
+                assertFailure
+                  "the later call did not run while the approval was pending"
+              Just (status, conversation) -> do
+                status @?= ToolsCompleted
+                resultTexts conversation @?= ["first", "answer two"]
+    , testCase "approvals are asked as each call reaches the front" $
+        withTemporaryDirectory "hutian-batch-approval" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            events <- newIORef ([] :: [String])
+            runtime <-
+              testRuntime
+                directory
+                jobs
+                Nothing
+                ( recordingOutput
+                    events
+                    ( \command ->
+                        if "deny" `isInfixOf` command
+                          then ToolDenied
+                          else ToolApproved
+                    )
+                )
             (status, conversation) <-
               runToolCallsWith
                 runtime
-                catalog
+                (toolCatalog (defaultToolConfig {toolShell = ToolAsk}))
                 emptyConversation
                 [ shellCallWith "call-1" "touch first"
                 , shellCallWith "call-2" "touch deny-me"
@@ -537,13 +633,20 @@ tests =
             status @?= ToolsCompleted
             doesFileExist (directory </> "first") >>= (@?= True)
             doesFileExist (directory </> "deny-me") >>= (@?= False)
-            readIORef prompts >>= (@?= ["touch first", "touch deny-me"])
+            assertComesBefore
+              events
+              "prompt: shell touch first"
+              "prompt: shell touch deny-me"
+            assertComesBefore
+              events
+              "result: shell"
+              "prompt: shell touch deny-me"
             let texts = resultTexts conversation
             length texts @?= 2
             assertBool
               "the denied slot reports the denial"
               (any ("did not approve the shell command" `isInfixOf`) texts)
-    , testCase "an aborted approval aborts the whole batch" $
+    , testCase "an aborted approval stops the turn and later prompts" $
         withTemporaryDirectory "hutian-batch-abort" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             prompts <- newIORef ([] :: [String])
@@ -571,18 +674,55 @@ tests =
                 , shellCallWith "call-3" "touch third"
                 ]
             status @?= ToolsAborted
+            -- The first call was approved and ran before the abort; the third
+            -- never prompts because the turn is already aborted.
             readIORef prompts
               >>= (@?= ["touch first", "touch second"])
             conversation
-              @?= [ ToolResultEntry "call-1" abortedToolMessage
+              @?= [ ToolResultEntry "call-1" ""
                   , ToolResultEntry "call-2" abortedToolMessage
                   , ToolResultEntry "call-3" abortedToolMessage
                   ]
-            -- The first call was already approved, so it proves an abort stops
-            -- even the calls that could have run.
-            doesFileExist (directory </> "first") >>= (@?= False)
+            doesFileExist (directory </> "first") >>= (@?= True)
             doesFileExist (directory </> "second") >>= (@?= False)
             doesFileExist (directory </> "third") >>= (@?= False)
+    , testCase "an abort suppresses the rest of the batch" $
+        withTemporaryDirectory "hutian-batch-abort-output" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            events <- newIORef ([] :: [String])
+            runtime <-
+              testRuntime
+                directory
+                jobs
+                Nothing
+                ( recordingOutput
+                    events
+                    ( \command ->
+                        if "second" `isInfixOf` command
+                          then ToolAborted
+                          else ToolApproved
+                    )
+                )
+            (status, _) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolShell = ToolAsk}))
+                emptyConversation
+                [ shellCallWith "call-1" "touch first"
+                , shellCallWith "call-2" "touch second"
+                , ToolCall "call-3" "jobs" "{}"
+                ]
+            status @?= ToolsAborted
+            readIORef events >>= \seen -> do
+              assertBool
+                "the approved call is shown"
+                ("prompt: shell touch first" `elem` seen)
+              assertBool
+                "the aborted prompt is shown"
+                ("prompt: shell touch second" `elem` seen)
+              assertBool
+                "nothing from the later call is shown"
+                (not (any ("jobs" `isInfixOf`) seen))
     , testCase "each call is recorded in the transcript" $
         withTemporaryDirectory "hutian-batch-transcript" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -651,6 +791,36 @@ tests =
               @?= [ "tool error: unknown tool: missing"
                   , "ok"
                   ]
+    , testCase "diagnostics are presented in call order" $
+        withTemporaryDirectory "hutian-batch-diagnostic" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            events <- newIORef ([] :: [String])
+            baseRuntime <-
+              testRuntime
+                directory
+                jobs
+                Nothing
+                (recordingOutput events (const ToolApproved))
+            let runtime =
+                  baseRuntime
+                    { toolRuntimeSubagent = \_ _ _ -> pure (Left "boom")
+                    }
+                catalog =
+                  toolCatalog
+                    ( defaultToolConfig
+                        { toolShell = ToolAllow
+                        , toolSubagent = [cheapAgent]
+                        }
+                    )
+            (status, conversation) <-
+              runToolCallsWith
+                runtime
+                catalog
+                emptyConversation
+                [subagentCallWith "call-1" "fail", shellCallWith "call-2" "printf ok"]
+            status @?= ToolsCompleted
+            assertComesBefore events "error: boom" "command: shell printf ok"
+            resultTexts conversation @?= ["boom", "ok"]
     ]
 
 shellCallWith :: String -> String -> ToolCall
@@ -664,6 +834,52 @@ subagentCallWith callId prompt =
 resultTexts :: Conversation -> [String]
 resultTexts conversation =
   [text | ToolResultEntry _ text <- conversation]
+
+-- | An output that records every presentation in order, so a test can assert
+-- that a batch reads like a serial run. Approvals are recorded on the same list
+-- and answered by the given function.
+recordingOutput :: IORef [String] -> (String -> ToolApproval) -> Output
+recordingOutput events confirm =
+  silentOutput
+    { outputPresent = record . eventText
+    , outputDiagnostic = record . ("error: " ++)
+    , outputConfirmToolCommand = \_ name command -> do
+        record ("prompt: " ++ name ++ " " ++ command)
+        pure (confirm command)
+    , outputConfirmApproval = do
+        record "prompt: approval"
+        pure (confirm "approval")
+    }
+  where
+    record text = atomicModifyIORef' events (\seen -> (seen ++ [text], ()))
+
+eventText :: OutputEvent -> String
+eventText event =
+  case event of
+    PresentChunk text -> "chunk: " ++ text
+    PresentToolCommand _ name command -> "command: " ++ name ++ " " ++ command
+    PresentToolArguments _ name arguments -> "arguments: " ++ name ++ " " ++ arguments
+    PresentToolLabel _ name -> "label: " ++ name
+    PresentCapturedOutput captured -> "output: " ++ capturedOutputText captured
+    PresentResultLabel _ name _ -> "result: " ++ name
+    PresentTextBlock text -> "text: " ++ text
+    PresentGrayLine message -> "gray: " ++ message
+    PresentSubagentPrompt label prompt -> "subagent: " ++ label ++ " " ++ prompt
+    _ -> "event"
+
+-- | Assert that the first text was recorded before the second.
+assertComesBefore :: IORef [String] -> String -> String -> Assertion
+assertComesBefore events earlier later = do
+  seen <- readIORef events
+  case (elemIndex earlier seen, elemIndex later seen) of
+    (Just first, Just second) ->
+      assertBool
+        ("expected \"" ++ earlier ++ "\" before \"" ++ later ++ "\" in " ++ show seen)
+        (first < second)
+    (Nothing, _) ->
+      assertFailure ("missing event " ++ show earlier ++ " in " ++ show seen)
+    (_, Nothing) ->
+      assertFailure ("missing event " ++ show later ++ " in " ++ show seen)
 
 testRuntime :: FilePath -> JobRuntime -> Maybe Transcript -> Output -> IO ToolRuntime
 testRuntime directory jobs transcript output = do

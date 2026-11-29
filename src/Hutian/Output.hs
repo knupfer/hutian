@@ -1,9 +1,9 @@
 {-# LANGUAGE RankNTypes #-}
 
 -- | Session presentation. Tool execution and agent announcements talk to this
--- record instead of the console directly, so batch mode can ignore every
--- presentation event in one place. Diagnostics still use "Hutian.Console"
--- directly: they are not presentation and must reach stderr in every mode.
+-- record instead of the console directly, so a caller can queue, reorder, or
+-- ignore presentation in one place. Diagnostics take the same path because they
+-- must stay in call order even though the calls run concurrently.
 module Hutian.Output
   ( Output (..)
   , OutputEvent (..)
@@ -21,6 +21,7 @@ import Hutian.Console
   , consoleWrite
   , consoleWriteBytes
   , consoleWriteErrorBytes
+  , consoleWriteErrorLine
   , consoleWriteGrayLine
   , consoleWriteHandlerPromptIn
   , consoleWriteLine
@@ -71,9 +72,14 @@ data OutputEvent
 
 -- | The presentation and interaction capabilities a turn needs. Approval
 -- questions are part of the capability rather than the caller's decision: a
--- silent output denies them without showing anything.
+-- silent output denies them without showing anything. Diagnostics are a
+-- separate channel so a concurrent turn can keep them in order without
+-- silencing them.
 data Output = Output
   { outputPresent :: OutputEvent -> IO ()
+  -- | Failure and error lines. They travel with presentation so a concurrent
+  -- turn can keep them in request order.
+  , outputDiagnostic :: String -> IO ()
   , outputSubagentCursor :: forall a. IO a -> IO a
   , outputConfirmToolCommand :: TurnContext -> String -> String -> IO ToolApproval
   , outputConfirmApproval :: IO ToolApproval
@@ -84,17 +90,20 @@ interactiveOutput :: Output
 interactiveOutput =
   Output
     { outputPresent = presentInteractive
+    , outputDiagnostic = consoleWriteErrorLine
     , outputSubagentCursor = withSubagentCursor
     , outputConfirmToolCommand = confirmToolCommandIn
     , outputConfirmApproval = confirmToolApproval
     }
 
 -- | Ignore every event and deny approval questions. Used by one-turn batch
--- runs, where only the final answer is printed.
+-- runs, where only the final answer is printed. Diagnostics still reach stderr,
+-- because they report failures rather than presentation.
 silentOutput :: Output
 silentOutput =
   Output
     { outputPresent = const (pure ())
+    , outputDiagnostic = consoleWriteErrorLine
     , outputSubagentCursor = id
     , outputConfirmToolCommand = \_ _ _ -> pure ToolDenied
     , outputConfirmApproval = pure ToolDenied

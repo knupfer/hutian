@@ -10,19 +10,35 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
-import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, displayException, throwIO, try)
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.STM
+  ( STM
+  , TMVar
+  , TQueue
+  , TVar
+  , atomically
+  , newEmptyTMVarIO
+  , newTQueueIO
+  , newTVarIO
+  , orElse
+  , putTMVar
+  , readTVar
+  , retry
+  , takeTMVar
+  , tryReadTQueue
+  , writeTQueue
+  , writeTVar
+  )
+import Control.Exception (SomeException, displayException, onException, try)
+import Control.Monad (forM, when)
 import Data.Aeson (Value)
-import Hutian.Console (consoleWriteErrorLine)
 import Hutian.Conversation
   ( Conversation
-  , ConversationEntry (..)
   , ToolCall (..)
   , abortedToolMessage
   , appendToolResult
   )
-import Hutian.Context (TurnContext (MainContext), askLabel, subagentContext)
+import Hutian.Context (TurnContext (MainContext))
 import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( jobKillResult
@@ -43,7 +59,6 @@ import Hutian.Output
   ( Output (..)
   , OutputEvent (..)
   , interactiveOutput
-  , silentOutput
   )
 import Hutian.Policy (ToolPolicy)
 import Hutian.Render
@@ -105,8 +120,8 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeMcpSessions :: McpSessionCache
   -- | Structured recording, independent of what the terminal displays.
   , toolRuntimeTranscript :: Maybe Transcript
-  -- | The output sink is explicit so a batched call can run a nested agent
-  -- without presenting its live output.
+  -- | The output sink is explicit so a batched call can queue a nested agent's
+  -- output and present it when the call reaches the front.
   , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
   , toolRuntimeHandler :: Output -> String -> String -> HandlerConfig -> String -> IO (Either String String)
   }
@@ -135,7 +150,7 @@ runToolCalls jobs workingDirectory policy conversation calls = do
     calls
 
 -- | Run the requested calls using the full tool configuration. A turn's calls
--- run concurrently, but their results keep the request order.
+-- run concurrently, but their output and results keep the request order.
 runToolCallsWith :: ToolRuntime -> ToolCatalog -> Conversation -> [ToolCall] -> IO (ToolRun, Conversation)
 runToolCallsWith runtime catalog =
   runToolCallsPlanned (planToolWith catalog) runtime
@@ -152,9 +167,9 @@ planDisplayName plan call =
       mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
     _ -> toolCallName call
 
--- | Dispatch a turn's calls. One call keeps the live, streaming path; a batch
--- collects every approval first and presents its results once all calls have
--- finished.
+-- | Dispatch a turn's calls. One call keeps the live path; a batch runs every
+-- call concurrently but presents their output in request order, so the
+-- terminal still looks like a serial run.
 runToolCallsPlanned
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
@@ -167,24 +182,68 @@ runToolCallsPlanned planner runtime conversation [call] =
 runToolCallsPlanned planner runtime conversation calls =
   runToolCallBatch planner runtime conversation calls
 
--- | One call in a batch and the approval collected for it before the batch
--- started.
-data BatchItem = BatchItem
-  { batchItemCall :: ToolCall
-  , batchItemPlan :: ToolPlan
-  , batchItemDecision :: Maybe ToolApproval
+-- | A batched call's queued presentation. Later calls fill their queue while
+-- the presenter replays the head call, so nothing reaches the terminal out of
+-- request order and the transcript stays append only.
+data CallQueue = CallQueue
+  { callQueueEvents :: TQueue QueuedEvent
+  , callQueueDone :: TVar Bool
+  , callQueueAbandoned :: TVar Bool
   }
 
--- | One finished call. The name and text are both shown to the reader and fed
--- back to the model, so they are computed once.
-data BatchResult = BatchResult
-  { batchResultName :: String
-  , batchResultText :: String
+-- | One queued presentation event. An approval question blocks the call's own
+-- thread until the presenter reaches it, which keeps prompts in call order
+-- without stalling the other calls.
+data QueuedEvent
+  = QueuedPresent OutputEvent
+  | QueuedDiagnostic String
+  | QueuedAskCommand TurnContext String String (TMVar ToolApproval)
+  | QueuedAskApproval (TMVar ToolApproval)
+
+-- | One call's outcome, kept next to its request while the batch is presented.
+data BatchOutcome = BatchOutcome
+  { batchOutcomeCall :: ToolCall
+  , batchOutcomeResult :: Either SomeException (ToolRun, Conversation)
   }
 
--- | Run every call in one turn concurrently. Approvals are collected first, so
--- prompts cannot race. Results are appended and presented in request order
--- even though the calls finish in any order.
+-- | The queued output for one call and the slot its outcome is delivered in.
+type BatchWorker = (CallQueue, TMVar BatchOutcome)
+
+newCallQueue :: IO CallQueue
+newCallQueue =
+  CallQueue <$> newTQueueIO <*> newTVarIO False <*> newTVarIO False
+
+enqueueEvent :: CallQueue -> QueuedEvent -> IO ()
+enqueueEvent queue event =
+  atomically (writeTQueue (callQueueEvents queue) event)
+
+-- | The output a batched call runs with. Presentation and diagnostics are
+-- queued; approval questions block until the presenter shows them. An abandoned
+-- batch answers them with 'ToolAborted' so no worker is left waiting.
+queuedOutput :: CallQueue -> Output
+queuedOutput queue =
+  Output
+    { outputPresent = enqueueEvent queue . QueuedPresent
+    , outputSubagentCursor = id
+    , outputConfirmToolCommand = \context name command ->
+        ask (QueuedAskCommand context name command)
+    , outputConfirmApproval = ask QueuedAskApproval
+    , outputDiagnostic = enqueueEvent queue . QueuedDiagnostic
+    }
+  where
+    ask make = do
+      answer <- newEmptyTMVarIO
+      enqueueEvent queue (make answer)
+      atomically
+        ( takeTMVar answer
+            `orElse` do
+              abandoned <- readTVar (callQueueAbandoned queue)
+              if abandoned then pure ToolAborted else retry
+        )
+
+-- | Run every call in one turn concurrently and replay their output in request
+-- order. Each call records its own result, and the conversation receives them
+-- in the order the requests were made.
 runToolCallBatch
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
@@ -192,72 +251,133 @@ runToolCallBatch
   -> [ToolCall]
   -> IO (ToolRun, Conversation)
 runToolCallBatch planner runtime conversation calls = do
-  let output = toolRuntimeOutput runtime
-      context = toolRuntimeContext runtime
-  items <- collectBatchApprovals planner output context calls
-  if any ((== Just ToolAborted) . batchItemDecision) items
-    then abortBatch runtime conversation items
-    else do
-      mapM_ (previewBatchCall output context) items
-      results <- mapConcurrentlyOrdered (map (runBatchCall runtime) items)
-      presentBatchResults runtime results
-      let conversation' =
-            foldl
-              ( \current (item, result) ->
-                  appendToolResult
-                    (toolCallId (batchItemCall item))
-                    (batchResultText result)
-                    current
-              )
-              conversation
-              (zip items results)
-      pure (ToolsCompleted, conversation')
+  workers <- forM calls $ \call -> do
+    queue <- newCallQueue
+    result <- newEmptyTMVarIO
+    _ <- forkIO (runBatchWorker planner runtime queue result call)
+    pure (queue, result)
+  outcomes <- presentBatch (toolRuntimeOutput runtime) workers
+  let conversation' = foldl appendBatchOutcome conversation outcomes
+      status
+        | any outcomeAborted outcomes = ToolsAborted
+        | otherwise = ToolsCompleted
+  pure (status, conversation')
 
--- | Plan every call and ask for each approval in request order. An abort stops
--- the questions; the remaining calls are reported as aborted without running.
-collectBatchApprovals
+-- | Run one call on its own thread. Its output goes to its queue, and the
+-- presenter replays it when the call reaches the front. An exception becomes an
+-- ordered diagnostic plus a recorded and returned result.
+runBatchWorker
   :: (ToolCall -> ToolPlan)
-  -> Output
-  -> TurnContext
-  -> [ToolCall]
-  -> IO [BatchItem]
-collectBatchApprovals planner output context calls = go [] (map planned calls)
-  where
-    planned call = (call, planner call)
-    go acc [] = pure (reverse acc)
-    go acc ((call, plan) : rest) = do
-      decision <-
-        case plan of
-          PlanExecute AskUser action ->
-            Just <$> confirmActionFor output context call action
-          _ -> pure Nothing
-      let item = BatchItem call plan decision
-      case decision of
-        Just ToolAborted ->
-          pure (reverse (item : acc) ++ pending rest)
-        _ -> go (item : acc) rest
-    pending = map (\(call, plan) -> BatchItem call plan Nothing)
-
--- | Record and append an aborted result for every call without running any.
-abortBatch :: ToolRuntime -> Conversation -> [BatchItem] -> IO (ToolRun, Conversation)
-abortBatch runtime conversation items = do
-  conversation' <- foldM (abortOne (toolRuntimeContext runtime)) conversation items
-  pure (ToolsAborted, conversation')
-  where
-    abortOne context current item = do
-      let call = batchItemCall item
-          displayName = planDisplayName (batchItemPlan item) call
-      recordTool runtime (TranscriptToolRequest context displayName call)
-      case batchItemDecision item of
-        Just decision ->
-          recordTool runtime (TranscriptToolDecision context (toolCallId call) decision)
-        Nothing -> pure ()
+  -> ToolRuntime
+  -> CallQueue
+  -> TMVar BatchOutcome
+  -> ToolCall
+  -> IO ()
+runBatchWorker planner runtime queue result call = do
+  let plan = planner call
+      innerRuntime = runtime {toolRuntimeOutput = queuedOutput queue}
+  outcome <-
+    try (runToolCallWithPlan innerRuntime [] call plan)
+      :: IO (Either SomeException (ToolRun, Conversation))
+  case outcome of
+    Left exception -> do
+      let message = exceptionMessage exception
       recordTool runtime
         ( TranscriptToolResult
-            context
-            (ToolResult (toolCallId call) displayName ToolFailed abortedToolMessage)
+            (toolRuntimeContext runtime)
+            ( ToolResult
+                (toolCallId call)
+                (planDisplayName plan call)
+                ToolFailed
+                message
+            )
         )
-      pure (appendToolResult (toolCallId call) abortedToolMessage current)
+      enqueueEvent queue (QueuedDiagnostic message)
+    Right _ -> pure ()
+  atomically (writeTVar (callQueueDone queue) True)
+  atomically (putTMVar result (BatchOutcome call outcome))
+
+-- | Replay the calls in request order and collect their outcomes. Once a call
+-- aborts the turn, the rest of the batch is drained without presentation and
+-- its approval questions are answered with 'ToolAborted'; the calls themselves
+-- still finish because they already started. A presentation failure abandons
+-- the queues so no worker is left blocked on an approval that can never be
+-- shown.
+presentBatch :: Output -> [BatchWorker] -> IO [BatchOutcome]
+presentBatch baseOutput workers =
+  presentAll False workers `onException` mapM_ (abandonQueue . fst) workers
+  where
+    presentAll _ [] = pure []
+    presentAll aborted ((queue, result) : rest) = do
+      replayCall baseOutput aborted queue
+      outcome <- atomically (takeTMVar result)
+      (outcome :) <$> presentAll (aborted || outcomeAborted outcome) rest
+
+-- | Replay one call's queued events. The head call's output appears as it is
+-- produced; the other calls wait here in request order. Once the turn is
+-- aborted, the rest of the batch is drained silently.
+replayCall :: Output -> Bool -> CallQueue -> IO ()
+replayCall baseOutput aborted queue = go
+  where
+    go = do
+      event <- atomically (nextQueuedEvent queue)
+      case event of
+        Nothing -> pure ()
+        Just current -> handle current >> go
+
+    handle (QueuedPresent event)
+      | aborted = pure ()
+      | otherwise = outputPresent baseOutput event
+    handle (QueuedDiagnostic message)
+      | aborted = pure ()
+      | otherwise = outputDiagnostic baseOutput message
+    handle (QueuedAskCommand context name command answer) =
+      answerAsk answer (outputConfirmToolCommand baseOutput context name command)
+    handle (QueuedAskApproval answer) =
+      answerAsk answer (outputConfirmApproval baseOutput)
+
+    answerAsk answer request
+      | aborted = atomically (putTMVar answer ToolAborted)
+      | otherwise = request >>= atomically . putTMVar answer
+
+-- | The next queued event, or 'Nothing' once the call has finished and its
+-- queue is empty. Waiting on both the queue and the done flag keeps the
+-- presenter from missing events that arrive just before completion.
+nextQueuedEvent :: CallQueue -> STM (Maybe QueuedEvent)
+nextQueuedEvent queue = do
+  event <- tryReadTQueue (callQueueEvents queue)
+  case event of
+    Just current -> pure (Just current)
+    Nothing -> do
+      done <- readTVar (callQueueDone queue)
+      if done then pure Nothing else retry
+
+-- | Release a worker waiting for an approval that the presenter will not show.
+abandonQueue :: CallQueue -> IO ()
+abandonQueue queue = atomically (writeTVar (callQueueAbandoned queue) True)
+
+-- | Whether a call stopped its turn, so later approval questions must not be
+-- shown.
+outcomeAborted :: BatchOutcome -> Bool
+outcomeAborted outcome =
+  case batchOutcomeResult outcome of
+    Right (ToolsAborted, _) -> True
+    _ -> False
+
+-- | Add one call's result in request order. A call that threw still gets a
+-- result, so the model has an answer for every request it made.
+appendBatchOutcome :: Conversation -> BatchOutcome -> Conversation
+appendBatchOutcome current outcome =
+  case batchOutcomeResult outcome of
+    Right (_, produced) -> current ++ produced
+    Left exception ->
+      appendToolResult
+        (toolCallId (batchOutcomeCall outcome))
+        (exceptionMessage exception)
+        current
+
+exceptionMessage :: SomeException -> String
+exceptionMessage exception = "tool error: " ++ displayException exception
 
 -- | Show the start of an action that runs without an approval prompt. Approval
 -- prompts present their own command or arguments, so this only covers the
@@ -282,83 +402,6 @@ presentActionStart output context call action =
     KillJob {} ->
       outputPresent output (PresentToolLabel context "job_kill")
     RunSubagent {} -> pure ()
-
--- | Show an automatic call before the batch starts. Calls that needed approval
--- were already shown by the prompt. A subagent prompt is shown here because the
--- batched subagent runs with a silent output sink.
-previewBatchCall :: Output -> TurnContext -> BatchItem -> IO ()
-previewBatchCall output context item =
-  case (batchItemDecision item, batchItemPlan item) of
-    (Nothing, PlanExecute _ action) -> do
-      presentActionStart output context (batchItemCall item) action
-      case action of
-        RunSubagent agent prompt ->
-          outputPresent
-            output
-            ( PresentSubagentPrompt
-                (askLabel (subagentContext context (subagentName agent)))
-                prompt
-            )
-        _ -> pure ()
-    _ -> pure ()
-
--- | Run one call with its collected approval and suppress its live output. The
--- outer batch presents the ordered results after every call has finished.
-runBatchCall
-  :: ToolRuntime
-  -> BatchItem
-  -> IO BatchResult
-runBatchCall runtime item = do
-  let call = batchItemCall item
-      plan = batchItemPlan item
-      innerRuntime =
-        runtime
-          { toolRuntimeOutput = batchOutput (batchItemDecision item)
-          }
-  outcome <-
-    try
-      ( do
-          (_, conversation) <-
-            runToolCallWithPlan innerRuntime [] call plan
-          pure (callResultText call conversation)
-      )
-      :: IO (Either SomeException String)
-  pure
-    BatchResult
-      { batchResultName = planDisplayName plan call
-      , batchResultText =
-          either
-            (\exception -> "tool error: " ++ displayException exception)
-            id
-            outcome
-      }
-  where
-    batchOutput (Just decision) =
-      silentOutput
-        { outputConfirmToolCommand = \_ _ _ -> pure decision
-        , outputConfirmApproval = pure decision
-        }
-    batchOutput Nothing = silentOutput
-
--- | Print one labelled result per call in request order.
-presentBatchResults :: ToolRuntime -> [BatchResult] -> IO ()
-presentBatchResults runtime results = do
-  let output = toolRuntimeOutput runtime
-      context = toolRuntimeContext runtime
-      showOutputBody =
-        outputBodyVisible
-          (modeToolOutput (renderMode (toolRuntimeVerbosity runtime) context))
-  forM_ results $ \result -> do
-    outputPresent
-      output
-      (PresentResultLabel context (batchResultName result) ToolOutput)
-    when showOutputBody (outputPresent output (PresentTextBlock (batchResultText result)))
-
-callResultText :: ToolCall -> Conversation -> String
-callResultText call conversation =
-  case [text | ToolResultEntry callId text <- conversation, callId == toolCallId call] of
-    text : _ -> text
-    [] -> "tool error: the tool call produced no result"
 
 runToolCall
   :: (ToolCall -> ToolPlan)
@@ -417,7 +460,7 @@ runToolCallWithPlan runtime conversation call plan = do
     finish = either finishError finishRaw
 
     finishError message = do
-      consoleWriteErrorLine message
+      outputDiagnostic output message
       recordToolResult ToolFailed message
       pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
 
@@ -580,21 +623,6 @@ confirmActionFor output context call action =
       outputPresent output (PresentToolLabel context "job_kill")
       outputConfirmApproval output
     _ -> pure ToolApproved
-
--- | Run every action and return its result in the original order. All threads
--- are joined before an exception is rethrown, so one failed call cannot leave
--- the others running unobserved.
-mapConcurrentlyOrdered :: forall a. [IO a] -> IO [a]
-mapConcurrentlyOrdered actions = do
-  slots <-
-    forM actions $ \action -> do
-      slot <- newEmptyMVar
-      _ <- forkIO $ do
-        outcome <- try action :: IO (Either SomeException a)
-        putMVar slot outcome
-      pure slot
-  outcomes <- mapM takeMVar slots
-  mapM (either throwIO pure) outcomes
 
 -- | Run a command the model is already allowed to execute and display it.
 executeShellTool

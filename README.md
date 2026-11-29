@@ -98,12 +98,16 @@ building.
   map; see [Tool result handlers](#tool-result-handlers).
 
 When the model requests several tool calls in one assistant message, Hutian
-runs them concurrently and appends their results in request order. Calls that
-depend on each other must be split across messages; the system prompt states
-this rule. Approval questions are collected before any call in the batch
-starts, and an abort cancels the whole batch. A subagent or MCP handler inside
-a batch runs with a quiet output sink, so its live output is not interleaved;
-the batch prints one labelled result per call when every call has finished.
+runs them concurrently but presents their output in request order, so the
+terminal reads as if the calls ran one after another: the first call's prompts,
+output, and result appear as they happen while later calls queue theirs.
+Approvals are asked when a call reaches the front, not up front, so a call that
+needs approval waits there while the other calls keep running; a subagent
+inside a batch asks for its own tools the same way. An abort stops the turn,
+answers later approval questions as aborted, and suppresses the rest of the
+batch's output, though calls that already started still finish and return their
+results. Diagnostics take the same ordered path. Calls that depend on each
+other must still be split across messages; the system prompt states this rule.
 
 MCP tool calls show their JSON arguments with dim JSON highlighting. Error lines
 are bold red when standard error is a terminal.

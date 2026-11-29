@@ -103,23 +103,25 @@ data PromptPresentation
   | HandlerPromptPresentation Bool
 
 -- | Discover every MCP server in a catalog and replace its configured entries
--- with the discovery results.
-discoverCatalog :: ToolCatalog -> IO ToolCatalog
-discoverCatalog catalog = do
+-- with the discovery results. The reporter carries diagnostics through the
+-- caller's output, so they stay in call order during a concurrent turn.
+discoverCatalog :: (String -> IO ()) -> ToolCatalog -> IO ToolCatalog
+discoverCatalog report catalog = do
   servers <-
     discoverMcpServers
-      consoleWriteErrorLine
+      report
       (map mcpServerConfig (catalogMcp catalog))
   pure (withMcpServers servers catalog)
 
 -- | Discover the MCP tools configured by a tool configuration.
-discoverTools :: ToolConfig -> IO ToolCatalog
-discoverTools = discoverCatalog . toolCatalog
+discoverTools :: Output -> ToolConfig -> IO ToolCatalog
+discoverTools output = discoverCatalog (outputDiagnostic output) . toolCatalog
 
 -- | Replace the settings' catalog with one whose MCP servers are discovered.
 discoverMcpSettings :: LlmSettings -> IO LlmSettings
 discoverMcpSettings settings = do
-  tools <- discoverCatalog (settingTools settings)
+  -- Startup discovery happens before any turn, so it reports directly.
+  tools <- discoverCatalog consoleWriteErrorLine (settingTools settings)
   pure settings {settingTools = tools}
 
 runInput :: RuntimeEnv -> InputMode -> String -> Conversation -> IO Conversation
@@ -285,7 +287,7 @@ runAgent
   -> String
   -> IO (Either String String)
 runAgent env output parent presentation agentName agent prompt = do
-  tools <- discoverTools (agentTools agent)
+  tools <- discoverTools output (agentTools agent)
   let childContext = subagentContext parent agentName
       subagentSettings =
         (envSettings env)
@@ -339,7 +341,7 @@ llmOutputFor runtime = do
           recordTranscriptMaybe
             (toolRuntimeTranscript runtime)
             (TranscriptDiagnostic message)
-          consoleWriteErrorLine message
+          outputDiagnostic (toolRuntimeOutput runtime) message
       , llmOutputContext = toolRuntimeContext runtime
       , llmOutputVerbosity = toolRuntimeVerbosity runtime
       , llmOutputWidth = width

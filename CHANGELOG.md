@@ -40,11 +40,16 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
-- Tool calls in one assistant message now run concurrently and their results
-  are appended in request order. Approvals are collected before any call
-  starts, an abort cancels the whole batch, and a subagent or MCP handler in a
-  batch runs quietly while the batch prints one labelled result per call. The
-  system prompt now states that dependent calls must go in separate messages.
+- Tool calls in one assistant message run concurrently, but their presentation
+  is serialized in request order: each call's prompts, output, and result
+  appear as if the calls ran one after another while the later calls queue
+  theirs. Approvals are asked when a call reaches the front, so a call that
+  needs approval waits without stopping the others, and a subagent inside a
+  batch asks for its own tools too. Diagnostics stay in the same order. An
+  abort stops the turn, answers later approval questions as aborted, and
+  suppresses the rest of the batch's output, while calls that already started
+  still finish and return their results. The system prompt states that
+  dependent calls must go in separate messages.
 - **Breaking:** positional arguments after the options are now the first user
   message for batch mode, not a command run in the sandbox. Use the model's
   shell tool, or an interactive term-mode command, to run a command. A bare
