@@ -31,6 +31,7 @@ import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -75,7 +76,25 @@ import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (HeaderName, hContentType)
 import Network.HTTP.Types.Status (statusCode)
+import System.IO.Unsafe (unsafePerformIO)
 import System.Timeout (timeout)
+
+-- | MCP requires that a request id has not been used before within the same
+-- session. Tool calls share the session from discovery and run concurrently,
+-- so a fixed id makes a transport that routes responses by id, as Streamable
+-- HTTP does, deliver one response to the wrong request and leave the others
+-- waiting on their streams until the body deadline. A process-wide counter
+-- also covers discovery, which runs before the session cache is used, and
+-- one-shot 'callMcpTool' callers that create a fresh cache for each call.
+{-# NOINLINE mcpRequestIdCounter #-}
+mcpRequestIdCounter :: IORef Int
+mcpRequestIdCounter = unsafePerformIO (newIORef 1)
+
+nextMcpRequestId :: IO Int
+nextMcpRequestId =
+  atomicModifyIORef' mcpRequestIdCounter $ \current ->
+    let next = current + 1
+     in (next, current)
 
 -- | Discover every configured MCP server concurrently. Results keep the
 -- configuration order so the advertised tool order is stable. A server that
@@ -103,8 +122,9 @@ discoverServer report config
       case initialized of
         Left failure -> reportFailure failure >> pure (emptyServer config)
         Right session -> do
+          listId <- nextMcpRequestId
           listed <-
-            postMcp manager config session 2 (mcpListToolsRequest 2)
+            postMcp manager config session listId (mcpListToolsRequest listId)
           case listed of
             Left failure -> do
               reportFailure failure
@@ -127,7 +147,9 @@ discoverServer report config
 -- session id the server assigned, if any.
 initializeServer :: Manager -> McpServerConfig -> IO (Either McpError (Maybe McpSessionId))
 initializeServer manager config = do
-  initialized <- postMcp manager config Nothing 1 (mcpInitializeRequest 1)
+  identifier <- nextMcpRequestId
+  initialized <-
+    postMcp manager config Nothing identifier (mcpInitializeRequest identifier)
   case initialized of
     Left failure -> pure (Left failure)
     Right (session, _) -> do
@@ -263,7 +285,8 @@ callMcpToolWithSessions
 callMcpToolWithSessions cache server tool arguments = do
   manager <- newManager tlsManagerSettings
   session <- lookupMcpSession cache server
-  first <- postMcp manager config session 1 request
+  firstId <- nextMcpRequestId
+  first <- postMcp manager config session firstId (request firstId)
   case first of
     Left failure
       | Just stale <- session
@@ -272,7 +295,8 @@ callMcpToolWithSessions cache server tool arguments = do
           case refreshed of
             Left _ -> pure (Left failure)
             Right newSession -> do
-              retried <- postMcp manager config newSession 1 request
+              retryId <- nextMcpRequestId
+              retried <- postMcp manager config newSession retryId (request retryId)
               case retried of
                 Left retryFailure -> pure (Left retryFailure)
                 Right (session', value) ->
@@ -281,7 +305,7 @@ callMcpToolWithSessions cache server tool arguments = do
     Right (session', value) -> finish (session' <|> session) value
   where
     config = mcpServerConfig server
-    request = mcpCallToolRequest 1 (mcpToolName tool) arguments
+    request identifier = mcpCallToolRequest identifier (mcpToolName tool) arguments
 
     finish session value = do
       storeMcpSession cache server session

@@ -6,15 +6,16 @@ module McpSpec (tests) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (SomeException, bracket, catch, finally)
 import Data.Aeson (object, (.=))
+import qualified Data.Aeson as Aeson
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (toLower)
 import Data.Either (fromRight)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, nub)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Hutian.Context (TurnContext (..))
 import Hutian.Conversation
   ( ConversationEntry (..)
@@ -22,7 +23,7 @@ import Hutian.Conversation
   , emptyConversation
   )
 import Hutian.Jobs.Runtime (withJobRuntime)
-import Hutian.Json (jsonText)
+import Hutian.Json (jsonInt, jsonText, objectField)
 import Hutian.Mcp
   ( callMcpTool
   , callMcpToolWithSessions
@@ -270,7 +271,7 @@ tests =
         discovered @?= [McpServer server [] Nothing]
         readIORef logs >>= (@?= [])
     , testCase "same-turn MCP calls to one server run concurrently" $
-        withConcurrentMcpUpstream $ \port _ maxActive -> do
+        withConcurrentMcpUpstream $ \port requests maxActive -> do
           let server =
                 McpServerConfig
                   { mcpServerName = "demo"
@@ -325,6 +326,12 @@ tests =
                               && "Found results" `isInfixOf` second
                           )
                     _ -> assertFailure "MCP concurrency test did not record both results"
+              bodies <- readIORef requests
+              let requestIds = reverse (mapMaybe requestIdOf bodies)
+              length requestIds @?= 4
+              assertBool
+                "discovery and parallel calls use fresh JSON-RPC ids"
+                (length (nub requestIds) == length requestIds)
             _ -> assertFailure "MCP discovery did not return one server"
           readIORef maxActive >>= (@?= 2)
     , testCase "MCP servers are discovered concurrently" $
@@ -455,6 +462,42 @@ data ExpiringMcpState = ExpiringMcpState
   , expiringNextSession :: IORef Int
   }
 
+-- | The JSON-RPC id carried by a fake request. The real Streamable HTTP
+-- transport routes a response to the request with this id, so the fake echoes
+-- it instead of assuming every call uses id 1.
+requestIdOf :: ByteString -> Maybe Int
+requestIdOf request = do
+  value <- Aeson.decodeStrict' (requestBodyOf request)
+  identifier <- objectField "id" value
+  jsonInt identifier
+
+requestBodyOf :: ByteString -> ByteString
+requestBodyOf request =
+  let (_, rest) = BS8.breakSubstring "\r\n\r\n" request
+   in BS.drop 4 rest
+
+jsonRpcResult :: ByteString -> ByteString -> ByteString
+jsonRpcResult request result =
+  BS.concat
+    [ "{\"jsonrpc\":\"2.0\",\"id\":"
+    , BS8.pack (show (fromMaybe 1 (requestIdOf request)))
+    , ",\"result\":"
+    , result
+    , "}"
+    ]
+
+fakeInitializeResult :: ByteString
+fakeInitializeResult =
+  "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}"
+
+fakeToolsListResult :: ByteString
+fakeToolsListResult =
+  "{\"tools\":[{\"name\":\"search\",\"description\":\"Search.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}]}"
+
+fakeToolCallResult :: ByteString
+fakeToolCallResult =
+  "{\"content\":[{\"type\":\"text\",\"text\":\"Found results\"}]}"
+
 responseForExpiring :: ExpiringMcpState -> ByteString -> IO ByteString
 responseForExpiring state request
   | "notifications/initialized" `BS.isInfixOf` request =
@@ -469,7 +512,7 @@ responseForExpiring state request
       pure
         ( sseResponseSession
             (Just (BS8.pack session))
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}}"
+            (jsonRpcResult request fakeInitializeResult)
         )
   | "\"method\":\"tools/list\"" `BS.isInfixOf` request = do
       valid <- requestHasValidSession state request
@@ -481,7 +524,7 @@ responseForExpiring state request
           pure
             ( sseResponseSession
                 Nothing
-                "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"search\",\"description\":\"Search.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}]}}"
+                (jsonRpcResult request fakeToolsListResult)
             )
         else pure notFoundResponse
   | "\"method\":\"tools/call\"" `BS.isInfixOf` request = do
@@ -491,7 +534,7 @@ responseForExpiring state request
           pure
             ( sseResponseSession
                 Nothing
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Found results\"}]}}"
+                (jsonRpcResult request fakeToolCallResult)
             )
         else pure notFoundResponse
   | otherwise = pure notFoundResponse
@@ -524,15 +567,15 @@ responseFor request
   | "initialize" `BS.isInfixOf` request =
       sseResponse
         True
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}}"
+        (jsonRpcResult request fakeInitializeResult)
   | "tools/list" `BS.isInfixOf` request =
       sseResponse
         False
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"search\",\"description\":\"Search.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}]}}"
+        (jsonRpcResult request fakeToolsListResult)
   | "tools/call" `BS.isInfixOf` request =
       sseResponse
         False
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Found results\"}]}}"
+        (jsonRpcResult request fakeToolCallResult)
   | otherwise =
       "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 

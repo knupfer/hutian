@@ -118,6 +118,11 @@ All notable changes to Hutian are documented here. The format follows
 - An MCP server that closes an idle session no longer makes every later tool
   call fail with `HTTP 404: Not Found: Session not found`. Hutian starts a new
   session and retries the call once, then reuses that session for later calls.
+- MCP requests now use fresh JSON-RPC ids within a session. Concurrent tool
+  calls shared id 1, and a transport that routes responses by id, as
+  Streamable HTTP does, delivered one response to the wrong call and left the
+  others streaming until the body deadline, which surfaced as
+  `mcp: response body timed out`.
 
 ## [0.11.0.0] - 2026-11-24
 
