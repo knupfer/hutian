@@ -1,5 +1,7 @@
--- | Lightweight streaming ANSI highlighter for Markdown replies. Tables are
--- buffered until their last row so columns can be aligned to the terminal.
+-- | Lightweight streaming ANSI highlighter for Markdown replies. Complete lines
+-- are rendered as they arrive, and an incomplete line streams as soon as its
+-- block role and inline markup are settled. Tables are buffered until their
+-- last row so columns can be aligned to the terminal.
 module Hutian.Markdown
   ( MarkdownFlavor (..)
   , MarkdownState
@@ -24,7 +26,6 @@ import Data.List
   , elemIndex
   , intercalate
   , isPrefixOf
-  , mapAccumL
   , transpose
   )
 import Data.Maybe (isNothing)
@@ -37,6 +38,9 @@ data MarkdownState = MarkdownState
   , markdownFenceLanguage :: String
   , markdownFenceLines :: [String]
   , markdownPartial :: String
+  -- | How the incomplete line was rendered before this chunk. Once a line is
+  -- committed to a block role, later chunks continue in the same role.
+  , markdownLineStream :: Maybe LineStream
   , markdownTable :: Maybe TableState
   , markdownWidth :: Int
   }
@@ -62,6 +66,7 @@ initialMarkdownStateWithWidth width =
     , markdownFenceLanguage = ""
     , markdownFenceLines = []
     , markdownPartial = ""
+    , markdownLineStream = Nothing
     , markdownTable = Nothing
     , markdownWidth = max 1 width
     }
@@ -100,8 +105,11 @@ data MarkdownFlavor
   | DimMarkdown String
   deriving stock (Eq, Show)
 
--- | Highlight a chunk of Markdown. Complete lines are emitted; an incomplete
--- trailing line is kept until the next chunk or 'finishMarkdown'.
+-- | Highlight a chunk of Markdown. Complete lines are rendered normally. For a
+-- trailing incomplete line, everything whose meaning cannot change is emitted
+-- at once: a settled heading, quote, or list marker, or a paragraph prefix up
+-- to an unclosed inline construct. The rest waits for the next chunk or
+-- 'finishMarkdown'.
 renderMarkdown :: MarkdownState -> Text.Text -> (MarkdownState, String)
 renderMarkdown = renderMarkdownWith NormalMarkdown
 
@@ -110,12 +118,225 @@ renderMarkdownWith flavor state chunk =
   let context = contextFor flavor
       (completeLines, partial) =
         splitCompleteLines (markdownPartial state ++ Text.unpack chunk)
-      (state', renderedLines) =
-        mapAccumL
-          (renderLine context)
-          (state { markdownPartial = partial })
-          completeLines
-   in (state', unlines (concat renderedLines))
+      state0 = state {markdownPartial = partial}
+      (state1, renderedLines) = renderCompleteLines context state0 completeLines
+      (state2, streamedOutput) = streamPartial context state1
+   in (state2, unlines (concat renderedLines) ++ streamedOutput)
+
+-- | Render complete lines in order. Only the first line can be the remainder of
+-- a line whose prefix was already streamed; every later line starts fresh.
+renderCompleteLines
+  :: MarkdownContext
+  -> MarkdownState
+  -> [String]
+  -> (MarkdownState, [[String]])
+renderCompleteLines _ state [] = (state, [])
+renderCompleteLines context state (line : rest) =
+  let (stateAfterLine, renderedLine)
+        | Just role <- markdownLineStream state =
+            renderStreamedLine context state role line
+        | otherwise = renderLine context state line
+      stateAfter = stateAfterLine {markdownLineStream = Nothing}
+      (stateFinal, renderedRest) = renderCompleteLines context stateAfter rest
+   in (stateFinal, renderedLine : renderedRest)
+
+-- * Streaming
+
+-- | The block role a line was committed to once part of it was emitted. Later
+-- chunks continue in the same role, so the renderer cannot change its mind
+-- about the block or about inline markup that was already written.
+data LineStream
+  = StreamParagraph
+  | StreamHeading
+  | StreamQuote
+  | StreamList
+
+-- | Emit the part of the pending line whose meaning is already settled. Block
+-- constructs, table candidates, and fence bodies stay buffered until more input
+-- resolves them.
+streamPartial :: MarkdownContext -> MarkdownState -> (MarkdownState, String)
+streamPartial context state
+  | isNothing (markdownFence state)
+  , isNothing (markdownTable state) =
+      case markdownLineStream state of
+        Just role -> streamContinuation context state role
+        Nothing -> streamStartOfLine context state
+  | otherwise = (state, "")
+
+-- | Continue a line whose block role was already emitted. The open block style
+-- is still active, so only the role's own text is rendered.
+streamContinuation
+  :: MarkdownContext
+  -> MarkdownState
+  -> LineStream
+  -> (MarkdownState, String)
+streamContinuation context state role =
+  let partial = markdownPartial state
+      safeLength = streamSafeLength role partial
+   in if safeLength <= 0
+        then (state, "")
+        else
+          ( state {markdownPartial = drop safeLength partial}
+          , renderStreamContinuation context role (take safeLength partial)
+          )
+
+-- | Emit the start of a fresh line when its role is stable. The base colour is
+-- opened here and stays open until the line completes.
+streamStartOfLine :: MarkdownContext -> MarkdownState -> (MarkdownState, String)
+streamStartOfLine context state =
+  case streamStart context (markdownPartial state) of
+    Just (role, safeLength, rendered) ->
+      ( state
+          { markdownPartial = drop safeLength (markdownPartial state)
+          , markdownLineStream = Just role
+          }
+      , contextBase context ++ rendered
+      )
+    Nothing -> (state, "")
+
+-- | Decide how to start streaming a fresh line. A line streams only once its
+-- block role is settled and the emitted text cannot be re-parsed differently
+-- when more input arrives. Returns the committed role, the number of characters
+-- consumed, and their rendering.
+streamStart :: MarkdownContext -> String -> Maybe (LineStream, Int, String)
+streamStart context line =
+  case classifyLine line of
+    ParagraphLine
+      | not (ambiguousLineStart line)
+      , prefixLength > 0 ->
+          Just
+            ( StreamParagraph
+            , prefixLength
+            , highlightInline context (take prefixLength line)
+            )
+    HeadingLine level
+      | headingSettled line ->
+          Just
+            (StreamHeading, length line, renderLineKind context (HeadingLine level) line)
+    QuoteLine ->
+      Just (StreamQuote, length line, renderLineKind context QuoteLine line)
+    ListLine parts
+      | listStreamSettled line parts ->
+          let rest = listRest parts
+              restLength = inlineStablePrefixLength rest
+           in Just
+                ( StreamList
+                , length (listIndent parts) + length (listMarker parts) + restLength
+                , renderListStart context parts (take restLength rest)
+                )
+    _ -> Nothing
+  where
+    prefixLength = inlineStablePrefixLength line
+
+-- | How much of the remaining text can be emitted now. Inline roles stop before
+-- an unclosed construct; heading and quote text has no inline grammar, so all of
+-- it is safe.
+streamSafeLength :: LineStream -> String -> Int
+streamSafeLength role line =
+  case role of
+    StreamParagraph -> inlineStablePrefixLength line
+    StreamList -> inlineStablePrefixLength line
+    StreamHeading -> length line
+    StreamQuote -> length line
+
+renderStreamContinuation :: MarkdownContext -> LineStream -> String -> String
+renderStreamContinuation context role =
+  case role of
+    StreamParagraph -> highlightInline context
+    StreamList -> highlightInline context
+    StreamHeading -> sanitize
+    StreamQuote -> sanitize
+
+-- | Finish a line whose prefix was already emitted. The parser is normally
+-- called at a newline, so the remaining suffix continues in the same role and
+-- the style opened by the prefix is closed here.
+renderStreamedLine
+  :: MarkdownContext
+  -> MarkdownState
+  -> LineStream
+  -> String
+  -> (MarkdownState, [String])
+renderStreamedLine context state role line =
+  (state, [renderStreamContinuation context role line ++ reset])
+
+-- | A heading is settled once its hash run is followed by a space, so a later
+-- hash cannot raise the level. A bare hash run stays buffered.
+headingSettled :: String -> Bool
+headingSettled line =
+  case dropWhile (== ' ') line of
+    hashes@('#' : _) ->
+      case dropWhile (== '#') hashes of
+        ' ' : _ -> True
+        _ -> False
+    _ -> False
+
+-- | A list marker is settled once it is followed by a space, so it cannot turn
+-- into a decimal, and the line can no longer become a thematic break. A bullet
+-- such as @-@ or @*@ is ambiguous until some text rules a rule out.
+listStreamSettled :: String -> ListParts -> Bool
+listStreamSettled line parts =
+  not (null (listRest parts)) && not (couldBeRule line)
+
+couldBeRule :: String -> Bool
+couldBeRule line = onlyRuleCharacters (filter (not . isSpace) line)
+
+-- | A prefix that 'classifyLine' still calls a paragraph but that can grow into
+-- a block construct. A bare digit run can become an ordered list, and a run of
+-- rule characters can become a thematic break.
+ambiguousLineStart :: String -> Bool
+ambiguousLineStart line =
+  onlyDigits line || couldBeRule line
+
+-- | A line made only of digits can still become an ordered list once a period
+-- or parenthesis arrives. A trailing space rules that out, so it may stream.
+onlyDigits :: String -> Bool
+onlyDigits line =
+  case dropWhile (== ' ') line of
+    [] -> False
+    rest -> all isDigit rest
+
+onlyRuleCharacters :: String -> Bool
+onlyRuleCharacters compact =
+  not (null compact) && all isRuleCharacter compact
+
+-- | The longest prefix that inline markup parses the same way whether or not
+-- more text follows. It stops before an opening delimiter that has not closed
+-- yet, because emitting the opener would make its later closing impossible to
+-- style. Completed constructs, escapes, and plain characters are safe.
+inlineStablePrefixLength :: String -> Int
+inlineStablePrefixLength = go 0
+  where
+    go consumed input =
+      case input of
+        [] -> consumed
+        '\\' : _ : rest -> go (consumed + 2) rest
+        ['\\'] -> consumed
+        '`' : rest ->
+          case break (== '`') rest of
+            (code, '`' : after) -> go (consumed + length code + 2) after
+            _ -> consumed
+        '*' : '*' : rest -> goEmphasis 2 "**" consumed rest
+        '_' : '_' : rest -> goEmphasis 2 "__" consumed rest
+        '~' : '~' : rest -> goEmphasis 2 "~~" consumed rest
+        '*' : rest -> goEmphasis 1 "*" consumed rest
+        '_' : rest -> goEmphasis 1 "_" consumed rest
+        ['~'] -> consumed
+        '~' : rest -> go (consumed + 1) rest
+        '[' : rest ->
+          case break (== ']') rest of
+            (text, ']' : '(' : after) ->
+              case break (== ')') after of
+                (url, ')' : more) ->
+                  go (consumed + length text + length url + 4) more
+                _ -> consumed
+            _ -> consumed
+        _ : rest -> go (consumed + 1) rest
+
+    goEmphasis delimiterLength delimiter consumed rest =
+      case breakOn delimiter rest of
+        Just (body, after) ->
+          go (consumed + length body + 2 * delimiterLength) after
+        Nothing -> consumed
 
 -- | Highlight already-wrapped Markdown rows for a live editor. Every input row
 -- produces exactly one output row, so the result can be rendered while the
@@ -153,13 +374,23 @@ finishMarkdown = finishMarkdownWith NormalMarkdown
 finishMarkdownWith :: MarkdownFlavor -> MarkdownState -> String
 finishMarkdownWith flavor state =
   let context = contextFor flavor
-      (afterPartial, partialLines) =
-        case markdownPartial state of
-          "" -> (state, [])
-          line -> renderLine context state line
+      (afterPartial, partialLines) = finishPartialLine context state
       (afterTable, tableLines) = flushTable context afterPartial
       (_, fenceLines) = flushFence context afterTable
    in intercalate "\n" (partialLines ++ tableLines ++ fenceLines)
+
+-- | Flush the trailing incomplete line. A committed line renders its remainder
+-- in the same role; an uncommitted one is rendered as a fresh line.
+finishPartialLine :: MarkdownContext -> MarkdownState -> (MarkdownState, [String])
+finishPartialLine context state =
+  case markdownLineStream state of
+    Just role ->
+      ( state {markdownPartial = "", markdownLineStream = Nothing}
+      , [renderStreamContinuation context role (markdownPartial state) ++ reset]
+      )
+    Nothing
+      | null (markdownPartial state) -> (state, [])
+      | otherwise -> renderLine context state (markdownPartial state)
 
 splitCompleteLines :: String -> ([String], String)
 splitCompleteLines input =
@@ -177,50 +408,47 @@ renderLine context state line =
           let (next, codeLines) = flushFence context state
            in ( next
               , codeLines
-                  ++ [renderOutput (contextBase context) (styled (coloursFence colours) line)]
+                  ++ [renderOutput (contextBase context) (renderFenceMarker context line)]
               )
       | otherwise ->
           ( state { markdownFenceLines = line : markdownFenceLines state }
           , []
           )
-    Nothing
-      | Just (fence, language) <- fenceStart line ->
-          ( state
-              { markdownFence = Just fence
-              , markdownFenceLanguage = language
-              , markdownFenceLines = []
-              }
-          , [renderOutput (contextBase context) (styled (coloursFence colours) line)]
-          )
-      | otherwise -> renderOutsideFence context state line
-  where
-    colours = contextColours context
+    Nothing -> renderOutsideFence context state line
 
--- | Render a line outside a fenced code block. A line with a pipe is held for
--- one line so the next line can confirm it is a table header; an open table
--- holds every row until a non-row line arrives.
+-- | Render a line outside a fenced code block. A fence start opens a new block.
+-- A line with a pipe is held for one line so the next line can confirm it is a
+-- table header; an open table holds every row until a non-row line arrives.
 renderOutsideFence :: MarkdownContext -> MarkdownState -> String -> (MarkdownState, [String])
 renderOutsideFence context state line =
   case markdownTable state of
     Just (TableOpen table)
       | isTableBodyRow line ->
           (state {markdownTable = Just (TableOpen (appendTableRow line table))}, [])
-      | otherwise ->
-          flushThenRender state line
+      | otherwise -> flushThenRender state
     Just (TableCandidate header) ->
       case startTable header line of
         Just table ->
           (state {markdownTable = Just (TableOpen table)}, [])
-        Nothing -> flushThenRender state line
-    Nothing
-      | isTableHeaderCandidate line ->
+        Nothing -> flushThenRender state
+    Nothing ->
+      case classifyLine line of
+        FenceLine fence language ->
+          ( state
+              { markdownFence = Just fence
+              , markdownFenceLanguage = language
+              , markdownFenceLines = []
+              }
+          , [renderOutput (contextBase context) (renderFenceMarker context line)]
+          )
+        TableLine ->
           (state {markdownTable = Just (TableCandidate line)}, [])
-      | otherwise ->
-          (state, [renderOutput (contextBase context) (renderNormal context line)])
+        kind ->
+          (state, [renderOutput (contextBase context) (renderLineKind context kind line)])
   where
-    flushThenRender current line' =
+    flushThenRender current =
       let (afterTable, tableLines) = flushTable context current
-          (afterLine, lineLines) = renderOutsideFence context afterTable line'
+          (afterLine, lineLines) = renderOutsideFence context afterTable line
        in (afterLine, tableLines ++ lineLines)
 
 flushTable :: MarkdownContext -> MarkdownState -> (MarkdownState, [String])
@@ -254,18 +482,55 @@ flushFence context state =
           , map (renderOutput (contextBase context)) renderedLines
           )
 
+-- * Line kinds
+
+-- | The block role of a line. The renderer and the streaming scanner share
+-- this classification so a prefix is emitted only when both agree that it is
+-- an ordinary paragraph.
+data LineKind
+  = BlankLine
+  | FenceLine Fence String
+  | RuleLine
+  | HeadingLine Int
+  | QuoteLine
+  | ListLine ListParts
+  | TableLine
+  | ParagraphLine
+
+-- | Classify a line using the same rules the renderer applies. A blank line is
+-- kept separate from a paragraph because it can never be emitted early.
+classifyLine :: String -> LineKind
+classifyLine line
+  | null (trim line) = BlankLine
+  | Just (fence, language) <- fenceStart line = FenceLine fence language
+  | isHorizontalRule line = RuleLine
+  | Just level <- headingLevel line = HeadingLine level
+  | isBlockQuote line = QuoteLine
+  | Just parts <- listParts line = ListLine parts
+  | hasUnescapedPipe line = TableLine
+  | otherwise = ParagraphLine
+
 renderNormal :: MarkdownContext -> String -> String
-renderNormal _ "" = ""
-renderNormal context line
-  | isHorizontalRule line = styled (coloursRule colours) line
-  | Just level <- headingLevel line =
-      Ansi.styleCode (coloursHeading colours level) ++ sanitize line
-  | isBlockQuote line =
-      Ansi.styleCode (coloursQuote colours) ++ sanitize line
-  | Just rendered <- renderList context line = rendered
-  | otherwise = highlightInline context line
+renderNormal context line = renderLineKind context (classifyLine line) line
+
+-- | Render a line according to its block role. A fence start is shown as its
+-- marker here; opening and closing the fence belongs to 'renderLine'.
+renderLineKind :: MarkdownContext -> LineKind -> String -> String
+renderLineKind context kind line =
+  case kind of
+    BlankLine -> highlightInline context line
+    FenceLine _ _ -> renderFenceMarker context line
+    RuleLine -> styled (coloursRule colours) line
+    HeadingLine level -> Ansi.styleCode (coloursHeading colours level) ++ sanitize line
+    QuoteLine -> Ansi.styleCode (coloursQuote colours) ++ sanitize line
+    ListLine parts -> renderListParts context parts
+    TableLine -> highlightInline context line
+    ParagraphLine -> highlightInline context line
   where
     colours = contextColours context
+
+renderFenceMarker :: MarkdownContext -> String -> String
+renderFenceMarker context = styled (coloursFence (contextColours context))
 
 headingLevel :: String -> Maybe Int
 headingLevel line =
@@ -280,7 +545,12 @@ headingLevel line =
 isHorizontalRule :: String -> Bool
 isHorizontalRule line =
   let compact = filter (not . isSpace) line
-   in length compact >= 3 && all (`elem` "-*_") compact
+   in length compact >= 3 && all isRuleCharacter compact
+
+-- | The characters a thematic break is made of. Shared with the streaming
+-- scanner so a short run of them is not emitted as prose.
+isRuleCharacter :: Char -> Bool
+isRuleCharacter character = character `elem` ("-*_" :: String)
 
 isBlockQuote :: String -> Bool
 isBlockQuote line =
@@ -319,34 +589,21 @@ listParts line =
                       Just (ListParts indent (digits ++ [delimiter]) after)
                 _ -> Nothing
 
-renderList :: MarkdownContext -> String -> Maybe String
-renderList context line =
-  case listParts line of
-    Nothing -> Nothing
-    Just parts ->
-      let restore = restoreForeground (contextBase context)
-          markerColour = Ansi.styleCode (coloursMarker (contextColours context))
-       in Just
-            ( listIndent parts
-                ++ markerColour
-                ++ listMarker parts
-                ++ restore
-                ++ highlightInline context (listRest parts)
-            )
+renderListParts :: MarkdownContext -> ListParts -> String
+renderListParts context parts = renderListStart context parts (listRest parts)
+
+-- | Render a list indentation and marker, then inline-highlight the part of the
+-- item text that is being shown. Shared by a complete line and the live stream.
+renderListStart :: MarkdownContext -> ListParts -> String -> String
+renderListStart context parts rest =
+  listIndent parts
+    ++ Ansi.styleCode (coloursMarker (contextColours context))
+    ++ listMarker parts
+    ++ restoreForeground (contextBase context)
+    ++ highlightInline context rest
+
 
 -- * Tables
-
--- | A line that could be a GFM table header. The next line decides whether it
--- is one; a block-level construct is never treated as a header.
-isTableHeaderCandidate :: String -> Bool
-isTableHeaderCandidate line =
-  not (null (trim line))
-    && hasUnescapedPipe line
-    && not (isHorizontalRule line)
-    && not (isBlockQuote line)
-    && isNothing (headingLevel line)
-    && isNothing (fenceStart line)
-    && isNothing (listParts line)
 
 isTableBodyRow :: String -> Bool
 isTableBodyRow line =

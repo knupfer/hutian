@@ -40,6 +40,12 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Streamed replies now appear sooner: a heading streams once its level is
+  settled, a blockquote and list item stream once their marker arrives, and
+  prose resumes as soon as an inline construct such as `**bold**` closes
+  instead of waiting for the next newline. Once text is shown the line is
+  committed to that block, so a table header without a leading pipe is no
+  longer recognised if its first chunks were already streamed.
 - Foreground `shell` commands now stop after the mandatory
   `agent.shellTimeoutSeconds` setting (default 300). The command runs in its own
   process group, which is terminated on timeout or Ctrl+C; a timeout result
@@ -112,6 +118,8 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Fixed
 
+- A fenced code block that follows a table without a blank line now flushes the
+  table first, so the table is not emitted after the fence.
 - A model upstream that refuses a connection, such as a local server that is
   still starting or restarting, is retried once like the early-close failures
   instead of failing the turn with `ConnectionFailure`.

@@ -42,11 +42,79 @@ unitTests =
             rendered = output1 ++ output2 ++ finishMarkdown state2
         stripAnsi rendered @?= "```\ncode\n```\nafter\n"
         assertBool "expected fence style" ("\ESC[38;2;166;227;161m" `isInfixOf` rendered)
-    , testCase "incomplete lines are buffered until the next chunk" $ do
+    , testCase "plain prose streams its safe prefix before the newline" $ do
         let (state1, output1) = renderMarkdown initialMarkdownState "hel"
             (state2, output2) = renderMarkdown state1 "lo\n"
+        output1 @?= "hel"
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "hello\n"
+    , testCase "a partial line waits once it reaches inline markup" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "hello *wor"
+            (state2, output2) = renderMarkdown state1 "ld*\n"
+        stripAnsi output1 @?= "hello "
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "hello *world*\n"
+    , testCase "a bare hash run stays buffered until a space settles the heading" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "###"
+            (state2, output2) = renderMarkdown state1 " head\n"
         output1 @?= ""
-        stripAnsi (output2 ++ finishMarkdown state2) @?= "hello\n"
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "### head\n"
+    , testCase "a heading streams once its level is settled" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "### head"
+        stripAnsi output @?= "### head"
+        assertBool "expected heading style" ("\ESC[1;38;2;203;166;247m" `isInfixOf` output)
+    , testCase "a bare ordered marker stays buffered until a space rules out a decimal" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "1."
+            (state2, output2) = renderMarkdown state1 " item\n"
+        output1 @?= ""
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "1. item\n"
+    , testCase "an ordered list item streams once its marker is settled" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "1. item"
+        stripAnsi output @?= "1. item"
+    , testCase "a bullet marker stays buffered until it cannot become a rule" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "- "
+            (state2, output2) = renderMarkdown state1 "item\n"
+        output1 @?= ""
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "- item\n"
+    , testCase "a list item streams after its marker" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "- item"
+        stripAnsi output @?= "- item"
+        assertBool "expected marker style" ("\ESC[1;38;2;250;179;135m" `isInfixOf` output)
+    , testCase "a blockquote streams as soon as its marker arrives" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "> quoted"
+        stripAnsi output @?= "> quoted"
+        assertBool "expected blockquote style" ("\ESC[38;2;147;153;178m" `isInfixOf` output)
+    , testCase "prose resumes streaming after an inline construct closes" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "bla **blup**"
+            (state2, output2) = renderMarkdown state1 " zot\n"
+        stripAnsi output1 @?= "bla **blup**"
+        assertBool "expected bold style" ("\ESC[1;38;2;249;226;175m" `isInfixOf` output1)
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "bla **blup** zot\n"
+    , testCase "prose resumes streaming after a closed code span or link" $ do
+        let (_, codeOutput) = renderMarkdown initialMarkdownState "see `code` now"
+            (_, linkOutput) = renderMarkdown initialMarkdownState "see [x](u) now"
+        stripAnsi codeOutput @?= "see `code` now"
+        stripAnsi linkOutput @?= "see [x](u) now"
+    , testCase "a decimal prefix is not mistaken for an ordered list" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "1.5 apples"
+        output @?= "1.5 apples"
+    , testCase "a rule prefix stays buffered until it is complete" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "--"
+            (state2, output2) = renderMarkdown state1 "-\n"
+        output1 @?= ""
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "---\n"
+    , testCase "a bare digit run stays buffered until it can be classified" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "12"
+            (state2, output2) = renderMarkdown state1 ". item\n"
+        output1 @?= ""
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2) @?= "12. item\n"
+    , testCase "digits followed by a space are a paragraph" $ do
+        let (_, output) = renderMarkdown initialMarkdownState "12 apples"
+        output @?= "12 apples"
+    , testCase "a partial table header stays buffered" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "Name | Age"
+            (state2, output2) = renderMarkdown state1 "\n--- | ---\n"
+        output1 @?= ""
+        stripAnsi (output1 ++ output2 ++ finishMarkdown state2)
+          @?= stripAnsi (renderAll "Name | Age\n--- | ---\n")
     , testCase "control characters from the model are neutralized" $ do
         stripAnsi (renderAll "a\ESC[31mb") @?= "a [31mb"
     , testCase "list markers are colored" $ do
@@ -215,6 +283,14 @@ unitTests =
                 (Text.pack "| Ada | 36 |\n| Bob | 7 |\n")
         output1 @?= ""
         output1 ++ output2 ++ finishMarkdown state2 @?= renderAll source
+    , testCase "a fence after a table flushes the table first" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\n```\ncode\n```\n"
+            expected =
+              "| A   | B   |\n"
+                ++ "| --- | --- |\n"
+                ++ "| 1   | 2   |\n"
+                ++ "```\ncode\n```\n"
+        stripAnsi (renderAll source) @?= expected
     , testCase "a non-table line flushes the buffered table" $ do
         let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\nafter\n"
             expected =
@@ -308,13 +384,15 @@ prop_chunking source =
       (state1, output1) = renderMarkdown initialMarkdownState (Text.pack first)
       (state2, output2) = renderMarkdown state1 (Text.pack second)
       chunked = output1 ++ output2 ++ finishMarkdown state2
-   in chunked === renderAll clean
+   in -- A streamed plain line commits to being a paragraph, so a split that
+      -- lands before a pipe can turn a table header into prose.
+      notElem '|' clean ==> chunked === renderAll clean
 
 prop_characterChunks :: String -> Property
 prop_characterChunks source =
   let clean = filter (not . isControl) source
       (state, rendered) = foldl renderCharacter (initialMarkdownState, "") clean
-   in rendered ++ finishMarkdown state === renderAll clean
+   in notElem '|' clean ==> rendered ++ finishMarkdown state === renderAll clean
   where
     renderCharacter (state, rendered) character =
       let (next, chunkOutput) = renderMarkdown state (Text.pack [character])

@@ -43,11 +43,14 @@ tests =
                 ]
             label = dimTealForeground ++ "think" ++ reset
         Text.count (Text.pack label) (Text.pack output) @?= 2
-    , testCase "finishing flushes a partial answer line" $ do
+    , testCase "a plain partial answer streams before a newline" $ do
         let output = presentAll [contentEvent "partial"]
-            finished = finishAll [contentEvent "partial"]
         assertBool "answer label is emitted before the partial line" ("answer" `isInfixOf` output)
-        assertBool "partial answer is not emitted before a newline" (not ("partial" `isInfixOf` output))
+        assertBool "plain partial answer streams before a newline" ("partial" `isInfixOf` output)
+    , testCase "finishing flushes a partial answer line with markup" $ do
+        let output = presentAll [contentEvent "**partial"]
+            finished = finishAll [contentEvent "**partial"]
+        assertBool "markup partial waits for a newline" (not ("partial" `isInfixOf` output))
         assertBool "partial answer flushed" ("partial" `isInfixOf` finished)
     , testCase "empty content events emit nothing" $ do
         presentAll [contentEvent ""] @?= ""
