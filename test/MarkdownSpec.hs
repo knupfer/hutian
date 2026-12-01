@@ -239,7 +239,7 @@ unitTests =
         stripAnsi rendered @?= "- item\n1. ordered\n"
     , testCase "list item text does not inherit the marker's bold style" $ do
         let marker = "\ESC[1;38;2;250;179;135m"
-            reset = "\ESC[22m\ESC[39m"
+            reset = delimiterReset ++ "\ESC[39m"
             bullet = renderAll "- item\n"
             ordered = renderAll "1. item\n"
         assertBool
@@ -373,6 +373,13 @@ unitTests =
         assertBool
           ("table lines should stay aligned: " ++ show outputLines)
           (allEqual (map length outputLines))
+    , testCase "table header inline markup restores the header style" $ do
+        let rendered = renderAll "| **Name** X | Y |\n| --- | --- |\n| a | b |\n"
+            header = fromMaybe "" (listToMaybe (lines rendered))
+            boldStyle = "\ESC[1;38;2;249;226;175m"
+        assertBool
+          ("expected the header style after inline markup: " ++ show header)
+          ((boldStyle ++ " X") `isInfixOf` header)
     , testCase "tables wrap long cells to the available width" $ do
         let source = "| A | B |\n| --- | --- |\n| 1 | 1234567890 |\n"
             rendered = stripAnsi (renderAllWidth 15 source)

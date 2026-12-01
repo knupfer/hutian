@@ -50,6 +50,12 @@ All notable changes to Hutian are documented here. The format follows
   `takeWidth` implementation instead of duplicating the width loop.
 - Markdown delimiters are drawn in the faint grey palette without inheriting
   bold, italic, underline, or strikethrough from the text they delimit.
+- Markdown style resets are centralized for lists, fences, tables, and inline
+  spans, so block markers cannot leak emphasis into their content. Table
+  headers keep their bold style after inline markup, and fenced code uses the
+  same line-count-preserving highlighter in replies and the live editor.
+- Markdown streaming and rendering share code-span and link matching, and table
+  rows are parsed once instead of being rescanned for their pipes.
 - List item text no longer inherits the marker's bold style; markers keep
   their accent colour and weight.
 - Built-in and MCP function schemas are built by one helper

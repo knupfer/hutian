@@ -244,18 +244,16 @@ streamStart context line =
 streamSafeLength :: LineStream -> String -> Int
 streamSafeLength role line =
   case role of
-    StreamParagraph -> inlineStablePrefixLength line
-    StreamList -> inlineStablePrefixLength line
     StreamHeading -> length line
     StreamQuote -> length line
+    _ -> inlineStablePrefixLength line
 
 renderStreamContinuation :: MarkdownContext -> LineStream -> String -> String
 renderStreamContinuation context role =
   case role of
-    StreamParagraph -> highlightInline context
-    StreamList -> highlightInline context
     StreamHeading -> sanitize
     StreamQuote -> sanitize
+    _ -> highlightInline context
 
 -- | Finish a line whose prefix was already emitted. The parser is normally
 -- called at a newline, so the remaining suffix continues in the same role and
@@ -330,9 +328,9 @@ inlineStablePrefixLength = go 0
         '\\' : _ : rest -> go (consumed + 2) rest
         ['\\'] -> consumed
         '`' : rest ->
-          case break (== '`') rest of
-            (code, '`' : after) -> go (consumed + length code + 2) after
-            _ -> consumed
+          case codeSpan rest of
+            Just (code, after) -> go (consumed + length code + 2) after
+            Nothing -> consumed
         '*' : '*' : rest -> goEmphasis 2 "**" consumed rest
         '_' : '_' : rest -> goEmphasis 2 "__" consumed rest
         '~' : '~' : rest -> goEmphasis 2 "~~" consumed rest
@@ -341,13 +339,10 @@ inlineStablePrefixLength = go 0
         ['~'] -> consumed
         '~' : rest -> go (consumed + 1) rest
         '[' : rest ->
-          case break (== ']') rest of
-            (text, ']' : '(' : after) ->
-              case break (== ')') after of
-                (url, ')' : more) ->
-                  go (consumed + length text + length url + 4) more
-                _ -> consumed
-            _ -> consumed
+          case linkSpan rest of
+            Just (text, url, more) ->
+              go (consumed + length text + length url + 4) more
+            Nothing -> consumed
         _ : rest -> go (consumed + 1) rest
 
     goEmphasis delimiterLength delimiter consumed rest =
@@ -366,30 +361,25 @@ inlineStablePrefixLength = go 0
 -- user is still typing. Fenced code blocks are highlighted across rows. Tables
 -- are left as typed because aligning them would require changing the row count.
 renderMarkdownRows :: [String] -> [String]
-renderMarkdownRows = go
+renderMarkdownRows = go Nothing
   where
     context = contextFor NormalMarkdown
     colours = contextColours context
-    go [] = []
-    go (row : rest) =
+
+    go Nothing [] = []
+    go Nothing (row : rest) =
       case fenceStart row of
         Just (fence, language) ->
-          let (body, afterFence) = break (isFenceClose fence) rest
-              (closing, remaining) =
-                case afterFence of
-                  close : more -> ([close], more)
-                  [] -> ([], [])
-           in renderFenceMarker context row
-                : highlightBody language body
-                ++ map (renderFenceMarker context) closing
-                ++ go remaining
-        Nothing -> renderNormal context row : go rest
-
-    highlightBody language body =
-      let highlighted = highlightCode colours language body
-       in if length highlighted == length body
-            then highlighted
-            else map (styled (coloursCode colours)) body
+          renderFenceMarker context row : go (Just (fence, language, [])) rest
+        Nothing -> renderNormal context row : go Nothing rest
+    go (Just (fence, language, body)) (row : rest)
+      | isFenceClose fence row =
+          highlightCode colours language (reverse body)
+            ++ [renderFenceMarker context row]
+            ++ go Nothing rest
+      | otherwise = go (Just (fence, language, row : body)) rest
+    go (Just (_, language, body)) [] =
+      highlightCode colours language (reverse body)
 
 finishMarkdown :: MarkdownState -> String
 finishMarkdown = finishMarkdownWith NormalMarkdown
@@ -448,10 +438,10 @@ renderLine context state line =
 renderOutsideFence :: MarkdownContext -> MarkdownState -> String -> (MarkdownState, [String])
 renderOutsideFence context state line =
   case markdownTable state of
-    Just (TableOpen table)
-      | isTableBodyRow line ->
-          (state {markdownTable = Just (TableOpen (appendTableRow line table))}, [])
-      | otherwise -> flushThenRender state
+    Just (TableOpen table) ->
+      case appendTableRow line table of
+        Just table' -> (state {markdownTable = Just (TableOpen table')}, [])
+        Nothing -> flushThenRender state
     Just (TableCandidate header) ->
       case startTable header line of
         Just table ->
@@ -552,10 +542,10 @@ renderLineKind context kind line =
 
 renderFenceMarker :: MarkdownContext -> String -> String
 renderFenceMarker context line =
-  Ansi.styleCode (coloursDelimiter (contextColours context))
+  resetInlineStyle
+    ++ Ansi.styleCode (coloursDelimiter (contextColours context))
     ++ sanitize line
-    ++ Ansi.styleCode Ansi.normalIntensity
-    ++ restoreForeground (contextBase context)
+    ++ baseStyle context
 
 isHorizontalRule :: String -> Bool
 isHorizontalRule line =
@@ -614,15 +604,11 @@ renderListStart context parts rest =
   listIndent parts
     ++ Ansi.styleCode (coloursMarker (contextColours context))
     ++ listMarker parts
-    ++ boldOff (contextBase context)
+    ++ baseStyle context
     ++ highlightInline context rest
 
 
 -- * Tables
-
-isTableBodyRow :: String -> Bool
-isTableBodyRow line =
-  not (null (trim line)) && hasUnescapedPipe line
 
 startTable :: String -> String -> Maybe TableBuffer
 startTable headerLine delimiterLine = do
@@ -639,30 +625,29 @@ startTable headerLine delimiterLine = do
           }
     else Nothing
 
-appendTableRow :: String -> TableBuffer -> TableBuffer
-appendTableRow line table =
-  case parseTableRow line of
-    Nothing -> table
-    Just cells ->
-      table
-        { tableRows =
-            tableRows table
-              ++ [normalizeRow (length (tableAlignments table)) cells]
-        , tableSourceLines = tableSourceLines table ++ [line]
-        }
+appendTableRow :: String -> TableBuffer -> Maybe TableBuffer
+appendTableRow line table = do
+  cells <- parseTableRow line
+  pure
+    table
+      { tableRows =
+          tableRows table
+            ++ [normalizeRow (length (tableAlignments table)) cells]
+      , tableSourceLines = tableSourceLines table ++ [line]
+      }
 
 parseTableRow :: String -> Maybe [String]
-parseTableRow line
-  | not (hasUnescapedPipe line) = Nothing
-  | otherwise =
-      let text = trim line
-          cells = splitOnPipes text
-          withoutLeading = if startsWithPipe text then drop 1 cells else cells
-          withoutTrailing =
-            if endsWithUnescapedPipe text
-              then dropLast withoutLeading
-              else withoutLeading
-       in Just (map trim withoutTrailing)
+parseTableRow line =
+  let text = trim line
+   in case splitOnPipes text of
+        [_] -> Nothing
+        cells ->
+          let withoutLeading = if startsWithPipe text then drop 1 cells else cells
+              withoutTrailing =
+                if endsWithUnescapedPipe text
+                  then dropLast withoutLeading
+                  else withoutLeading
+           in Just (map trim withoutTrailing)
   where
     dropLast [] = []
     dropLast values = init values
@@ -800,11 +785,10 @@ renderCell :: MarkdownContext -> CellRole -> Alignment -> Int -> String -> Strin
 renderCell context role alignment width raw =
   replicate leftPadding ' '
     ++ startStyle
-    ++ highlightInline context raw
+    ++ highlightInline cellContext raw
     ++ endStyle
     ++ replicate rightPadding ' '
   where
-    base = contextBase context
     colours = contextColours context
     missing = max 0 (width - displayWidth raw)
     (leftPadding, rightPadding) =
@@ -812,19 +796,21 @@ renderCell context role alignment width raw =
         AlignLeft -> (0, missing)
         AlignRight -> (missing, 0)
         AlignCenter -> (missing `div` 2, missing - missing `div` 2)
-    (startStyle, endStyle) =
+    startStyle =
       case role of
-        HeaderCell ->
-          ( Ansi.styleCode (coloursBold colours)
-          , boldOff base
-          )
-        BodyCell -> ("", restoreForeground base)
+        HeaderCell -> Ansi.styleCode (coloursBold colours)
+        BodyCell -> ""
+    cellContext =
+      case role of
+        HeaderCell -> context {contextRestore = startStyle}
+        BodyCell -> context
+    endStyle = baseStyle context
 
 renderPipe :: MarkdownContext -> String
 renderPipe context =
   Ansi.styleCode (coloursRule (contextColours context))
     ++ "|"
-    ++ endRuleStyle (contextBase context)
+    ++ endRuleStyle context
 
 renderSeparator :: MarkdownContext -> [Int] -> String
 renderSeparator context widths =
@@ -834,7 +820,7 @@ renderSeparator context widths =
         [ " "
             ++ Ansi.styleCode (coloursRule colours)
             ++ replicate width '-'
-            ++ endRuleStyle base
+            ++ endRuleStyle context
             ++ " "
             ++ pipe
         | width <- widths
@@ -846,9 +832,8 @@ renderSeparator context widths =
 
 -- | Leave a faint rule without leaving the faint intensity active for the
 -- cells that follow it.
-endRuleStyle :: String -> String
-endRuleStyle base =
-  Ansi.styleCode Ansi.normalIntensity ++ restoreForeground base
+endRuleStyle :: MarkdownContext -> String
+endRuleStyle = baseStyle
 
 wrapCells :: [Int] -> [String] -> [[String]]
 wrapCells widths cells =
@@ -926,7 +911,7 @@ highlightCode :: MarkdownColours -> String -> [String] -> [String]
 highlightCode _ _ [] = []
 highlightCode colours language codeLines =
   case highlightLines styledCodeStyle language codeLines of
-    Just rendered | not (null rendered) -> rendered
+    Just rendered | length rendered == length codeLines -> rendered
     _ -> fallback
   where
     styledCodeStyle = dimCodeStyle (coloursScale colours) codeStyle
@@ -935,7 +920,6 @@ highlightCode colours language codeLines =
 highlightInline :: MarkdownContext -> String -> String
 highlightInline context = go
   where
-    base = contextBase context
     colours = contextColours context
     codeColour = Ansi.styleCode (coloursCode colours)
     boldColour = Ansi.styleCode (coloursBold colours)
@@ -949,14 +933,14 @@ highlightInline context = go
           latexSnippetText snippet ++ go after
     go [] = ""
     go ('`' : rest) =
-      case break (== '`') rest of
-        (code, '`' : after) ->
+      case codeSpan rest of
+        Just (code, after) ->
           faintMarkup "`"
             ++ codeColour
             ++ sanitize code
             ++ faintMarkup "`"
             ++ go after
-        _ -> '`' : go rest
+        Nothing -> '`' : go rest
     go ('*' : '*' : rest) =
       emphasis "**" boldColour rest
     go ('_' : '_' : rest) =
@@ -968,20 +952,17 @@ highlightInline context = go
     go ('_' : rest) =
       emphasis "_" italicColour rest
     go ('[' : rest) =
-      case break (== ']') rest of
-        (text, ']' : '(' : after) ->
-          case break (== ')') after of
-            (url, ')' : more) ->
-              faintMarkup "["
-                ++ linkColour
-                ++ sanitize text
-                ++ faintMarkup "]("
-                ++ linkColour
-                ++ sanitize url
-                ++ faintMarkup ")"
-                ++ go more
-            _ -> '[' : go rest
-        _ -> '[' : go rest
+      case linkSpan rest of
+        Just (text, url, more) ->
+          faintMarkup "["
+            ++ linkColour
+            ++ sanitize text
+            ++ faintMarkup "]("
+            ++ linkColour
+            ++ sanitize url
+            ++ faintMarkup ")"
+            ++ go more
+        Nothing -> '[' : go rest
     go ('\\' : character : rest) =
       '\\' : sanitizeChar character : go rest
     go (character : rest) =
@@ -999,19 +980,12 @@ highlightInline context = go
 
     -- | Draw a piece of markup in the faint foreground without any of the
     -- styles of the content it delimits. Reset the attributes first, then
-    -- restore the base colour so the content that follows starts clean.
+    -- restore the ambient style so the content that follows starts clean.
     faintMarkup value =
-      resetTextStyle
+      resetInlineStyle
         ++ delimiterColour
         ++ value
-        ++ resetTextStyle
-        ++ restoreForeground base
-      where
-        resetTextStyle =
-          Ansi.styleCode Ansi.normalIntensity
-            ++ Ansi.styleCode Ansi.noItalic
-            ++ Ansi.styleCode Ansi.noUnderline
-            ++ Ansi.noStrikeCode
+        ++ ambientStyle context
 
     latexSnippetText snippet =
       faintMarkup (latexOpen snippet)
@@ -1035,6 +1009,26 @@ data LatexSnippet = LatexSnippet
 latexSnippetLength :: LatexSnippet -> Int
 latexSnippetLength snippet =
   length (latexOpen snippet) + length (latexBody snippet) + length (latexClose snippet)
+
+-- | The body and remainder of a code span whose opening backtick has been
+-- consumed. Shared by the renderer and the streaming stability scan so both
+-- agree on where a code span ends.
+codeSpan :: String -> Maybe (String, String)
+codeSpan rest =
+  case break (== '`') rest of
+    (body, '`' : after) -> Just (body, after)
+    _ -> Nothing
+
+-- | The label, destination, and remainder of a link whose opening bracket has
+-- been consumed. Shared by the renderer and the streaming stability scan.
+linkSpan :: String -> Maybe (String, String, String)
+linkSpan rest =
+  case break (== ']') rest of
+    (text, ']' : '(' : after) ->
+      case break (== ')') after of
+        (url, ')' : more) -> Just (text, url, more)
+        _ -> Nothing
+    _ -> Nothing
 
 -- | Consume an inline LaTeX snippet at the start of the input, returning its
 -- delimiters, body, and the remaining input. Supported forms are @$...$@,
@@ -1068,10 +1062,10 @@ mathClose = go ""
       | not (isSpace previous) = Just (reverse prefix, rest)
     go _ ('$' : _) = Nothing
     go prefix ('`' : rest) =
-      case break (== '`') rest of
-        (code, '`' : after) ->
+      case codeSpan rest of
+        Just (code, after) ->
           go (reverse ('`' : code ++ "`") ++ prefix) after
-        _ -> Nothing
+        Nothing -> Nothing
     go prefix (character : rest) = go (character : prefix) rest
 
 breakOn :: String -> String -> Maybe (String, String)
@@ -1091,16 +1085,48 @@ restoreForeground base
   | null base = Ansi.styleCode Ansi.defaultForeground
   | otherwise = base
 
+-- | Turn off every inline attribute. A delimiter or block marker must not
+-- inherit bold, italic, underline, or strikethrough from surrounding text.
+resetInlineStyle :: String
+resetInlineStyle =
+  Ansi.styleCode Ansi.normalIntensity
+    ++ Ansi.styleCode Ansi.noItalic
+    ++ Ansi.styleCode Ansi.noUnderline
+    ++ Ansi.noStrikeCode
+
+-- | Leave the terminal in the context's base style, without ambient emphasis.
+baseStyle :: MarkdownContext -> String
+baseStyle context =
+  resetInlineStyle ++ restoreForeground (contextBase context)
+
+-- | Leave the terminal in the style that inline content should continue in.
+-- This is the base style for ordinary text and bold for a table header.
+ambientStyle :: MarkdownContext -> String
+ambientStyle context = resetInlineStyle ++ contextRestore context
+
 -- | Rendering context: the base colour for subordinate text and the palette to
 -- use. Dim output gets a base colour and a dimmed accent palette.
 data MarkdownContext = MarkdownContext
   { contextBase :: String
+  , -- | The style to restore after an inline span resets its own attributes.
+    -- Usually the base foreground; a table header also restores bold.
+    contextRestore :: String
   , contextColours :: MarkdownColours
   }
 
 contextFor :: MarkdownFlavor -> MarkdownContext
-contextFor NormalMarkdown = MarkdownContext "" normalColours
-contextFor (DimMarkdown base) = MarkdownContext base dimColours
+contextFor NormalMarkdown =
+  MarkdownContext
+    { contextBase = ""
+    , contextRestore = restoreForeground ""
+    , contextColours = normalColours
+    }
+contextFor (DimMarkdown base) =
+  MarkdownContext
+    { contextBase = base
+    , contextRestore = restoreForeground base
+    , contextColours = dimColours
+    }
 
 data MarkdownColours = MarkdownColours
   { coloursBold :: Ansi.Style
@@ -1156,9 +1182,6 @@ darkenColours factor colours =
     , coloursHeading = Ansi.darkenStyle factor . coloursHeading colours
     , coloursScale = factor
     }
-
-boldOff :: String -> String
-boldOff base = Ansi.styleCode Ansi.normalIntensity ++ restoreForeground base
 
 headingColour :: Int -> Ansi.Style
 headingColour level =
