@@ -35,6 +35,7 @@ import Hutian.Conversation
   )
 import Hutian.Editor (InputMode (..))
 import Hutian.Highlight (sanitizeOutputBytes)
+import Hutian.Http.Client (HttpClient)
 import Hutian.Interrupt (InterruptFlag)
 import Hutian.Jobs.Runtime (JobRuntime)
 import Hutian.Llm
@@ -86,6 +87,7 @@ data RuntimeEnv = RuntimeEnv
   , envJobs :: JobRuntime
   , envSettings :: LlmSettings
   , envInterrupt :: InterruptFlag
+  , envHttp :: HttpClient
   , envMcpSessions :: McpSessionCache
   -- | Discovered subagent and handler catalogs, so each of their MCP servers is
   -- initialized once per session instead of on every call.
@@ -111,23 +113,25 @@ data PromptPresentation
 -- | Discover every MCP server in a catalog and replace its configured entries
 -- with the discovery results. The reporter carries diagnostics through the
 -- caller's output, so they stay in call order during a concurrent turn.
-discoverCatalog :: (String -> IO ()) -> ToolCatalog -> IO ToolCatalog
-discoverCatalog report catalog = do
+discoverCatalog :: HttpClient -> (String -> IO ()) -> ToolCatalog -> IO ToolCatalog
+discoverCatalog http report catalog = do
   servers <-
     discoverMcpServers
+      http
       report
       (map mcpServerConfig (catalogMcp catalog))
   pure (withMcpServers servers catalog)
 
 -- | Discover the MCP tools configured by a tool configuration.
-discoverTools :: Output -> ToolConfig -> IO ToolCatalog
-discoverTools output = discoverCatalog (outputDiagnostic output) . toolCatalog
+discoverTools :: HttpClient -> Output -> ToolConfig -> IO ToolCatalog
+discoverTools http output =
+  discoverCatalog http (outputDiagnostic output) . toolCatalog
 
 -- | Replace the settings' catalog with one whose MCP servers are discovered.
-discoverMcpSettings :: LlmSettings -> IO LlmSettings
-discoverMcpSettings settings = do
+discoverMcpSettings :: HttpClient -> LlmSettings -> IO LlmSettings
+discoverMcpSettings http settings = do
   -- Startup discovery happens before any turn, so it reports directly.
-  tools <- discoverCatalog consoleWriteErrorLine (settingTools settings)
+  tools <- discoverCatalog http consoleWriteErrorLine (settingTools settings)
   pure settings {settingTools = tools}
 
 runInput :: RuntimeEnv -> InputMode -> String -> Conversation -> IO Conversation
@@ -241,6 +245,7 @@ toolRuntime env context =
     , toolRuntimeInterrupt = Just (envInterrupt env)
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
+    , toolRuntimeHttp = envHttp env
     , toolRuntimeRecord = envRecord env
     , toolRuntimeSubagent = runSubagent env context
     , toolRuntimeHandler = runResultHandler env context
@@ -313,7 +318,7 @@ runAgent env output record parent presentation agentName agent prompt = do
     cachedToolCatalog
       (envToolCatalogs env)
       toolKey
-      (discoverTools output (agentTools agent))
+      (discoverTools (envHttp env) output (agentTools agent))
   let childContext = subagentContext parent agentName
       subagentSettings =
         (envSettings env)
@@ -374,6 +379,7 @@ llmOutputFor runtime = do
       , llmOutputVerbosity = toolRuntimeVerbosity runtime
       , llmOutputWidth = width
       , llmOutputRecord = toolRuntimeRecord runtime
+      , llmOutputHttp = toolRuntimeHttp runtime
       }
 
 runTerminalInput :: FilePath -> (TranscriptEvent -> IO ()) -> Conversation -> String -> IO Conversation

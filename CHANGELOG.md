@@ -73,6 +73,11 @@ All notable changes to Hutian are documented here. The format follows
   follow request order even when calls finish out of order. Asynchronous worker
   cancellation aborts the batch without leaving the presenter waiting;
   synchronous tool exceptions remain ordinary tool failures.
+- One HTTP connection pool is shared by MCP discovery, MCP tool calls, web
+  fetches, and direct model requests, so TLS sessions and idle connections are
+  reused across turns. MCP startup now reports a failed `initialized`
+  notification, and a failed session refresh includes both the refresh error and
+  the original request failure.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

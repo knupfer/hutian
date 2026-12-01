@@ -72,6 +72,7 @@ library
       Hutian.Highlight
       Hutian.History
       Hutian.Http.Body
+      Hutian.Http.Client
       Hutian.Http.Error
       Hutian.Http.Wire
       Hutian.Interrupt

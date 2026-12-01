@@ -30,6 +30,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Hutian.Conversation (Conversation)
 import Hutian.Http.Body (readBodyAtMost)
+import Hutian.Http.Client (HttpClient, httpManager)
 import Hutian.Interrupt (InterruptFlag, isInterrupted, raceInterruptWith)
 import Hutian.Llm.Presentation
   ( StreamPresenter
@@ -45,7 +46,6 @@ import Hutian.Render (TurnContext)
 import Hutian.Transcript (TranscriptEvent (..))
 import Hutian.Verbosity (Verbosity)
 import Network.HTTP.Client
-import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Status (statusCode)
 import System.Directory (removeFile)
 
@@ -61,6 +61,8 @@ data LlmOutput = LlmOutput
   , llmOutputWidth :: Int
   -- | Structured recording is independent of what the terminal displays.
   , llmOutputRecord :: TranscriptEvent -> IO ()
+  -- | Shared connection pool for direct TCP requests.
+  , llmOutputHttp :: HttpClient
   }
 
 -- | Load settings and the positional prompt arguments. File-backed model and
@@ -150,7 +152,7 @@ streamCompletion output interruptFlag settings body =
 
 streamCompletionTcp :: LlmOutput -> InterruptFlag -> LlmSettings -> Value -> IO LlmResult
 streamCompletionTcp output interruptFlag settings body = do
-  manager <- newManager tlsManagerSettings
+  let manager = httpManager (llmOutputHttp output)
   initialRequest <- parseRequest (unLlmUrl (settingUrl settings))
   let request =
         initialRequest

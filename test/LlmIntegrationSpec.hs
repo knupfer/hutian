@@ -55,6 +55,7 @@ import TestSupport
   ( captureStderr
   , captureStdout
   , stdoutLlmOutput
+  , testHttpClient
   , withTemporaryDirectory
   )
 
@@ -92,7 +93,7 @@ tests =
     , testCase "runBatchInput is quiet and returns only the final answer" $ do
         (port, _) <- startFakeServer streamingChunks
         flag <- newInterruptFlag
-        mcpSessions <- newMcpSessionCache
+        mcpSessions <- newMcpSessionCache testHttpClient
         toolCatalogs <- newToolCatalogCache
         withTemporaryDirectory "hutian-batch" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -102,6 +103,7 @@ tests =
                     , envJobs = jobs
                     , envSettings = settingsFor port
                     , envInterrupt = flag
+                    , envHttp = testHttpClient
                     , envMcpSessions = mcpSessions
                     , envToolCatalogs = toolCatalogs
                     , envMaxToolResultBytes = defaultMaxToolResultBytes

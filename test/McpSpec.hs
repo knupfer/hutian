@@ -71,6 +71,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import TestSupport
   ( stripAnsi
+  , testHttpClient
   , testToolRuntime
   , withPseudoTerminalOutput
   , withTemporaryDirectory
@@ -94,6 +95,7 @@ tests =
           logs <- newIORef []
           discovered <-
             discoverMcpServers
+              testHttpClient
               (\message -> modifyIORef' logs (message :))
               (toolMcp config)
           readIORef logs >>= (@?= [])
@@ -104,7 +106,7 @@ tests =
               map mcpToolName (mcpServerTools discoveredServer) @?= ["search"]
               case mcpServerTools discoveredServer of
                 searchTool : _ -> do
-                  cache <- newMcpSessionCache
+                  cache <- newMcpSessionCache testHttpClient
                   result <-
                     callMcpToolWithSessions
                       cache
@@ -131,6 +133,32 @@ tests =
                 (\body -> "tools/call" `isInfixOf` BS8.unpack body && "Mcp-Session-Id: test-session" `isInfixOf` BS8.unpack body)
                 bodies
             )
+    , testCase "a failed initialized notification is reported" $
+        withFailingInitializedUpstream $ \port _ -> do
+          let server =
+                McpServerConfig
+                  { mcpServerName = "demo"
+                  , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                  , mcpServerPolicy = ToolAllow
+                  , mcpHandlers = HandlerConfigs Map.empty
+                  }
+          logs <- newIORef []
+          discovered <-
+            discoverMcpServers
+              testHttpClient
+              (\message -> modifyIORef' logs (message :))
+              [server]
+          discovered @?= [McpServer server [] Nothing]
+          messages <- readIORef logs
+          assertBool
+            "the initialization failure is reported"
+            ( any
+                (\message ->
+                   "HTTP 500" `isInfixOf` message
+                     && "initialized rejected" `isInfixOf` message
+                )
+                messages
+            )
     , testCase "an expired MCP session is re-established and cached" $
         withExpiringMcpUpstream $ \port requests -> do
           let server =
@@ -140,8 +168,8 @@ tests =
                   , mcpServerPolicy = ToolAllow
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
-          discovered <- discoverMcpServers (\_ -> pure ()) [server]
-          cache <- newMcpSessionCache
+          discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
+          cache <- newMcpSessionCache testHttpClient
           case discovered of
             [discoveredServer] ->
               case mcpServerTools discoveredServer of
@@ -186,6 +214,7 @@ tests =
           logs <- newIORef []
           servers <-
             discoverMcpServers
+              testHttpClient
               (\message -> modifyIORef' logs (message :))
               [server]
           messages <- readIORef logs
@@ -218,7 +247,7 @@ tests =
                       , mcpServerPolicy = ToolAllow
                       , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
                       }
-              discovered <- discoverMcpServers (\_ -> pure ()) [server]
+              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
               received <- newIORef Nothing
               transcript <- openTranscript (directory </> "session")
               base <-
@@ -283,7 +312,7 @@ tests =
                       , mcpServerPolicy = ToolAllow
                       , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
                       }
-              discovered <- discoverMcpServers (\_ -> pure ()) [server]
+              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
               handled <- newIORef False
               base <- testToolRuntime directory jobs Nothing silentOutput
               let runtime =
@@ -316,6 +345,7 @@ tests =
         logs <- newIORef []
         discovered <-
           discoverMcpServers
+            testHttpClient
             (\message -> modifyIORef' logs (message :))
             [server]
         discovered @?= [McpServer server [] Nothing]
@@ -329,7 +359,7 @@ tests =
                   , mcpServerPolicy = ToolAllow
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
-          discovered <- discoverMcpServers (\_ -> pure ()) [server]
+          discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
           case discovered of
             [_] -> do
               writeIORef maxActive 0
@@ -381,6 +411,7 @@ tests =
           writeIORef maxActive 0
           servers <-
             discoverMcpServers
+              testHttpClient
               (\_ -> pure ())
               [config "a", config "b"]
           map (mcpServerName . mcpServerConfig) servers
@@ -411,6 +442,38 @@ withMcpUpstreamWithToolResult toolResult action =
           serveMany listener requests (pure . responseForWith toolResult) 4
       pure (port, requests, listener)
     stop (_, _, listener) = close listener `catch` \(_ :: SomeException) -> pure ()
+
+-- | A server that accepts initialization but rejects the initialized
+-- notification, so startup discovery must report the failure.
+withFailingInitializedUpstream :: (Int -> IORef [ByteString] -> IO a) -> IO a
+withFailingInitializedUpstream action =
+  bracket start stop $ \(port, requests, _) -> action port requests
+  where
+    start = do
+      listener <- socket AF_INET Stream defaultProtocol
+      setSocketOption listener ReuseAddr 1
+      bind listener (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+      listen listener 8
+      port <- fromIntegral <$> socketPort listener
+      requests <- newIORef []
+      _ <- forkIO $ serveMany listener requests respond 2
+      pure (port, requests, listener)
+    stop (_, _, listener) = close listener `catch` \(_ :: SomeException) -> pure ()
+    respond request
+      | "notifications/initialized" `BS.isInfixOf` request =
+          pure (httpErrorResponse 500 "initialized rejected")
+      | otherwise = pure (responseFor request)
+
+httpErrorResponse :: Int -> ByteString -> ByteString
+httpErrorResponse status message =
+  BS.concat
+    [ "HTTP/1.1 "
+    , BS8.pack (show status)
+    , " Error\r\nContent-Type: text/plain\r\nContent-Length: "
+    , BS8.pack (show (BS.length message))
+    , "\r\nConnection: close\r\n\r\n"
+    , message
+    ]
 
 withExpiringMcpUpstream :: (Int -> IORef [ByteString] -> IO a) -> IO a
 withExpiringMcpUpstream action =

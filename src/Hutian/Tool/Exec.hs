@@ -39,6 +39,7 @@ import Hutian.Conversation
   , appendToolResult
   )
 import Hutian.Context (TurnContext)
+import Hutian.Http.Client (HttpClient)
 import Hutian.Http.Error (trySync)
 import Hutian.Interrupt (InterruptFlag, raceInterruptWith)
 import Hutian.Json (jsonText)
@@ -138,6 +139,7 @@ data ToolRuntime = ToolRuntime
   -- | How calls, results, and approval questions are presented.
   , toolRuntimeOutput :: Output
   , toolRuntimeMcpSessions :: McpSessionCache
+  , toolRuntimeHttp :: HttpClient
   -- | Structured recording, independent of what the terminal displays. The
   -- recorder callback lets a batched call queue events for ordered replay.
   , toolRuntimeRecord :: TranscriptEvent -> IO ()
@@ -696,7 +698,7 @@ runToolCallWithPlan runtime conversation call plan = do
 
     runWebfetchTool url = do
       present (PresentResultLabel context "webfetch" ToolOutput)
-      result <- fetchUrl url
+      result <- fetchUrl (toolRuntimeHttp runtime) url
       case result of
         Left message -> finishError message
         Right fetched -> do

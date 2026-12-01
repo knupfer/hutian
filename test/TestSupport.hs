@@ -5,6 +5,7 @@ module TestSupport
   , withTemporaryDirectory
   , withPseudoTerminalOutput
   , stdoutLlmOutput
+  , testHttpClient
   , stripAnsi
   , captureStdout
   , captureStderr
@@ -20,6 +21,7 @@ import Control.Exception (IOException, finally, try)
 import qualified Data.ByteString as BS
 import Data.Maybe (fromMaybe)
 import Hutian.Context (TurnContext (MainContext))
+import Hutian.Http.Client (HttpClient, newHttpClient)
 import Hutian.Jobs (JobId, jobIdFromInt)
 import Hutian.Jobs.Runtime (JobRuntime)
 import Hutian.Json (decodeUtf8Lenient)
@@ -87,6 +89,12 @@ stripAnsi ('\ESC' : '[' : rest) = stripAnsi (dropSequence rest)
       | otherwise = dropSequence characters
 stripAnsi (character : rest) = character : stripAnsi rest
 
+-- | One connection pool for the test process. Tests exercise connection reuse
+-- the same way a session does, without creating a manager per request.
+{-# NOINLINE testHttpClient #-}
+testHttpClient :: HttpClient
+testHttpClient = unsafePerformIO newHttpClient
+
 -- | Stream LLM output to the test process's own stdout and stderr, so the
 -- capture helpers can observe it.
 stdoutLlmOutput :: LlmOutput
@@ -98,6 +106,7 @@ stdoutLlmOutput =
     , llmOutputVerbosity = VerbosityHigh
     , llmOutputWidth = 80
     , llmOutputRecord = const (pure ())
+    , llmOutputHttp = testHttpClient
     }
 
 -- | Captures install a process-wide redirection, so two of them must never be
@@ -211,7 +220,7 @@ testToolRuntime
   -> Output
   -> IO ToolRuntime
 testToolRuntime directory jobs transcript output = do
-  mcpSessions <- newMcpSessionCache
+  mcpSessions <- newMcpSessionCache testHttpClient
   pure
     ToolRuntime
       { toolRuntimeJobs = jobs
@@ -223,6 +232,7 @@ testToolRuntime directory jobs transcript output = do
       , toolRuntimeInterrupt = Nothing
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = mcpSessions
+      , toolRuntimeHttp = testHttpClient
       , toolRuntimeRecord = recordTranscriptMaybe transcript
       , toolRuntimeSubagent = \_ _ _ _ -> pure (Left "not configured")
       , toolRuntimeHandler = \_ _ _ _ _ _ -> pure (Left "not configured")

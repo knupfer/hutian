@@ -40,6 +40,7 @@ import Hutian.Highlight
   , sanitizeOutputBytes
   )
 import Hutian.History (History (History))
+import Hutian.Http.Client (HttpClient, newHttpClient)
 import Hutian.Interrupt (InterruptFlag, newInterruptFlag)
 import Hutian.Key (Key (..))
 import Hutian.Llm
@@ -106,6 +107,7 @@ main = do
   ttftPort <- startMockServer (sseBody ["hello"])
   fastPort <- startMockServer fastReplyBody
   flag <- newInterruptFlag
+  http <- newHttpClient
   -- The sink stands in for the terminal: every write is encoded and flushed,
   -- so the rendered text and the per-piece output cost are both measured.
   sink <- openFile "/dev/null" WriteMode
@@ -113,7 +115,7 @@ main = do
     [ pureBenchmarks
     , startupBenchmarks
     , shellBenchmarks sink
-    , llmBenchmarks sink ttftPort fastPort flag
+    , llmBenchmarks http sink ttftPort fastPort flag
     ]
 
 pureBenchmarks :: Benchmark
@@ -259,8 +261,8 @@ streamToolOutput sink bytes = do
 largeOutputCommand :: Int -> String
 largeOutputCommand bytes = "yes x | head -c " ++ show bytes
 
-llmBenchmarks :: Handle -> Int -> Int -> InterruptFlag -> Benchmark
-llmBenchmarks sink ttftPort fastPort flag =
+llmBenchmarks :: HttpClient -> Handle -> Int -> Int -> InterruptFlag -> Benchmark
+llmBenchmarks http sink ttftPort fastPort flag =
   bgroup
     "llm"
     [ bench "first token (mock server)" $
@@ -269,12 +271,12 @@ llmBenchmarks sink ttftPort fastPort flag =
         whnfIO (void (runLlmWithTools output flag (settingsFor fastPort) [] "hello"))
     ]
   where
-    output = sinkOutput sink
+    output = sinkOutput http sink
 
 -- | A sink with the same shape as the console writer: every piece is encoded
 -- and flushed, and an error would still be reported.
-sinkOutput :: Handle -> LlmOutput
-sinkOutput sink =
+sinkOutput :: HttpClient -> Handle -> LlmOutput
+sinkOutput http sink =
   LlmOutput
     { llmOutputWrite = \text -> unless (null text) (hPutStr sink text >> hFlush sink)
     , llmOutputErrorLine = hPutStrLn stderr
@@ -282,6 +284,7 @@ sinkOutput sink =
     , llmOutputVerbosity = VerbosityHigh
     , llmOutputWidth = 80
     , llmOutputRecord = const (pure ())
+    , llmOutputHttp = http
     }
 
 settingsFor :: Int -> LlmSettings

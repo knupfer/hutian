@@ -36,6 +36,7 @@ import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Hutian.Http.Body (readBodyAtMost)
+import Hutian.Http.Client (HttpClient, httpManager)
 import Hutian.Http.Error (trySync)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Mcp.Protocol
@@ -69,12 +70,10 @@ import Network.HTTP.Client
   , RequestBody (RequestBodyLBS)
   , Response (..)
   , brRead
-  , newManager
   , parseRequest
   , responseTimeoutMicro
   , withResponse
   )
-import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (HeaderName, hContentType)
 import Network.HTTP.Types.Status (statusCode)
 import System.IO.Unsafe (unsafePerformIO)
@@ -100,24 +99,24 @@ nextMcpRequestId =
 -- configuration order so the advertised tool order is stable. A server that
 -- fails to answer does not hold up the others, and an unexpected exception is
 -- rethrown only after every thread has been joined.
-discoverMcpServers :: (String -> IO ()) -> [McpServerConfig] -> IO [McpServer]
-discoverMcpServers report configs = do
+discoverMcpServers :: HttpClient -> (String -> IO ()) -> [McpServerConfig] -> IO [McpServer]
+discoverMcpServers http report configs = do
+  let manager = httpManager http
   slots <- forM configs $ \config -> do
     slot <- newEmptyMVar
     _ <- forkIO $ do
       outcome <-
-        try (discoverServer report config)
+        try (discoverServer manager report config)
           :: IO (Either SomeException McpServer)
       putMVar slot outcome
     pure slot
   outcomes <- mapM takeMVar slots
   mapM (either throwIO pure) outcomes
 
-discoverServer :: (String -> IO ()) -> McpServerConfig -> IO McpServer
-discoverServer report config
+discoverServer :: Manager -> (String -> IO ()) -> McpServerConfig -> IO McpServer
+discoverServer manager report config
   | mcpServerPolicy config == ToolDeny = pure (emptyServer config)
   | otherwise = do
-      manager <- newManager tlsManagerSettings
       initialized <- initializeServer manager config
       case initialized of
         Left failure -> reportFailure failure >> pure (emptyServer config)
@@ -153,13 +152,16 @@ initializeServer manager config = do
   case initialized of
     Left failure -> pure (Left failure)
     Right (session, _) -> do
-      _ <-
+      notification <-
         postNotification
           manager
           config
           session
           mcpInitializedNotification
-      pure (Right session)
+      case notification of
+        Left failure -> pure (Left failure)
+        Right notifiedSession ->
+          pure (Right (notifiedSession <|> session))
 
 emptyServer :: McpServerConfig -> McpServer
 emptyServer config = McpServer config [] Nothing
@@ -224,11 +226,15 @@ reportDuplicate report config tool =
 data McpSessionCache = McpSessionCache
   { cacheSessions :: MVar (Map.Map String (Maybe McpSessionId))
   , cacheLocks :: MVar (Map.Map String (MVar ()))
+  , cacheHttp :: HttpClient
   }
 
-newMcpSessionCache :: IO McpSessionCache
-newMcpSessionCache =
-  McpSessionCache <$> newMVar Map.empty <*> newMVar Map.empty
+newMcpSessionCache :: HttpClient -> IO McpSessionCache
+newMcpSessionCache http =
+  McpSessionCache
+    <$> newMVar Map.empty
+    <*> newMVar Map.empty
+    <*> pure http
 
 sessionKey :: McpServer -> String
 sessionKey = mcpServerUrl . mcpServerConfig
@@ -274,7 +280,7 @@ callMcpToolWithSessions
   -> Value
   -> IO (Either McpError McpToolOutcome)
 callMcpToolWithSessions cache server tool arguments = do
-  manager <- newManager tlsManagerSettings
+  let manager = httpManager (cacheHttp cache)
   session <- lookupMcpSession cache server
   firstId <- nextMcpRequestId
   first <- postMcp manager config session firstId (request firstId)
@@ -284,7 +290,18 @@ callMcpToolWithSessions cache server tool arguments = do
       , expiredSession failure -> do
           refreshed <- refreshMcpSession cache manager server stale
           case refreshed of
-            Left _ -> pure (Left failure)
+            Left refreshFailure ->
+              pure
+                ( Left
+                    ( McpProtocolError
+                        ( "session refresh failed: "
+                            ++ mcpErrorText refreshFailure
+                            ++ " (original request: "
+                            ++ mcpErrorText failure
+                            ++ ")"
+                        )
+                    )
+                )
             Right newSession -> do
               retryId <- nextMcpRequestId
               retried <- postMcp manager config newSession retryId (request retryId)

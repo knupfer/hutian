@@ -12,6 +12,7 @@ import Control.Monad (join)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Hutian.Http.Body (readBodyAtMost)
+import Hutian.Http.Client (HttpClient, httpManager)
 import Hutian.Http.Error (trySync)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Render (trailingNewline)
@@ -19,12 +20,10 @@ import Network.HTTP.Client
   ( Request (..)
   , Response (..)
   , brRead
-  , newManager
   , parseRequest
   , responseTimeoutMicro
   , withResponse
   )
-import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (hContentType)
 import Network.HTTP.Types.Status (statusCode)
 import System.Timeout (timeout)
@@ -53,10 +52,9 @@ fetchResultText result =
       | otherwise = " (" ++ fetchContentType result ++ ")"
 
 -- | Fetch an @http@ or @https@ URL with a bounded response body.
-fetchUrl :: String -> IO (Either String FetchResult)
-fetchUrl url = do
-  manager <- newManager tlsManagerSettings
-  result <- trySync (fetch manager)
+fetchUrl :: HttpClient -> String -> IO (Either String FetchResult)
+fetchUrl http url = do
+  result <- trySync (fetch (httpManager http))
   pure (join result)
   where
     fetch manager = do

@@ -24,6 +24,7 @@ import Hutian.Conversation (emptyConversation)
 import Hutian.Editor (InputMode (..), initialPromptBuffers)
 import Hutian.History (History (..))
 import Hutian.Highlight (sanitizeOutput)
+import Hutian.Http.Client (newHttpClient)
 import Hutian.Interrupt
   ( clearInterrupt
   , installInterruptHandler
@@ -74,7 +75,8 @@ main = do
   case parsed of
     Left message -> failLaunch message
     Right (launch, promptWords) -> do
-      settings <- discoverMcpSettings (launchLlm launch)
+      httpClient <- newHttpClient
+      settings <- discoverMcpSettings httpClient (launchLlm launch)
       -- The launcher starts the shell in /source. Leave it before the session
       -- begins so the long-lived process does not pin that mount in gVisor;
       -- each command enters the working directory for its own lifetime.
@@ -96,7 +98,7 @@ main = do
         recordTranscriptMaybe transcript (TranscriptSessionStarted sessionInfo)
         interruptFlag <- newInterruptFlag
         installInterruptHandler interruptFlag
-        mcpSessions <- newMcpSessionCache
+        mcpSessions <- newMcpSessionCache httpClient
         toolCatalogs <- newToolCatalogCache
         notices <- newMVar []
         let notifyJob job = do
@@ -110,6 +112,7 @@ main = do
                       , envJobs = jobs
                       , envSettings = settings
                       , envInterrupt = interruptFlag
+                      , envHttp = httpClient
                       , envMcpSessions = mcpSessions
                       , envToolCatalogs = toolCatalogs
                       , envMaxToolResultBytes = launchMaxToolResultBytes launch
