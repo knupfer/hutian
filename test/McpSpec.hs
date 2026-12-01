@@ -228,7 +228,7 @@ tests =
                       base
                         { toolRuntimeVerbosity = VerbosityNormal
                         , toolRuntimeHandler =
-                            \_ _ _ _ raw -> do
+                            \_ _ _ _ _ raw -> do
                               writeIORef received (Just raw)
                               pure (Right "handled\n")
                         }
@@ -289,7 +289,7 @@ tests =
               let runtime =
                     base
                       { toolRuntimeHandler =
-                          \_ _ _ _ _ -> do
+                          \_ _ _ _ _ _ -> do
                             writeIORef handled True
                             pure (Right "handler ran")
                       }

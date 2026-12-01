@@ -281,7 +281,7 @@ sinkOutput sink =
     , llmOutputContext = MainContext
     , llmOutputVerbosity = VerbosityHigh
     , llmOutputWidth = 80
-    , llmOutputTranscript = Nothing
+    , llmOutputRecord = const (pure ())
     }
 
 settingsFor :: Int -> LlmSettings

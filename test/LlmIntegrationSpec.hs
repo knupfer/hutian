@@ -106,7 +106,7 @@ tests =
                     , envToolCatalogs = toolCatalogs
                     , envMaxToolResultBytes = defaultMaxToolResultBytes
                     , envShellTimeoutSeconds = defaultShellTimeoutSeconds
-                    , envTranscript = Nothing
+                    , envRecord = const (pure ())
                     , envOutput = silentOutput
                     }
             captured <-

@@ -114,7 +114,7 @@ main = do
                       , envToolCatalogs = toolCatalogs
                       , envMaxToolResultBytes = launchMaxToolResultBytes launch
                       , envShellTimeoutSeconds = launchShellTimeoutSeconds launch
-                      , envTranscript = transcript
+                      , envRecord = recordTranscriptMaybe transcript
                       , envOutput =
                           if interactive then interactiveOutput else silentOutput
                       }
@@ -205,7 +205,7 @@ sessionEffects env commands notices =
     , sessionClearInterrupt = clearInterrupt (envInterrupt env)
     , sessionRunInput = runInput env
     , sessionSnapshot =
-        recordTranscriptMaybe (envTranscript env) . TranscriptConversationSnapshot
+        envRecord env . TranscriptConversationSnapshot
     }
 
 -- | Show the jobs that finished since the last prompt. Notices are queued by

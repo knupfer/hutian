@@ -97,7 +97,7 @@ stdoutLlmOutput =
     , llmOutputContext = MainContext
     , llmOutputVerbosity = VerbosityHigh
     , llmOutputWidth = 80
-    , llmOutputTranscript = Nothing
+    , llmOutputRecord = const (pure ())
     }
 
 -- | Captures install a process-wide redirection, so two of them must never be
@@ -223,8 +223,7 @@ testToolRuntime directory jobs transcript output = do
       , toolRuntimeInterrupt = Nothing
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = mcpSessions
-      , toolRuntimeTranscript = transcript
       , toolRuntimeRecord = recordTranscriptMaybe transcript
-      , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
-      , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
+      , toolRuntimeSubagent = \_ _ _ _ -> pure (Left "not configured")
+      , toolRuntimeHandler = \_ _ _ _ _ _ -> pure (Left "not configured")
       }

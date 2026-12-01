@@ -69,10 +69,10 @@ All notable changes to Hutian are documented here. The format follows
   longer reported as a successful empty answer. Batch mode exits with an error,
   and the user prompt remains in the conversation after an interrupted or empty
   turn.
-- Batched tool transcript events now follow request order even when calls finish
-  out of order. Asynchronous worker cancellation aborts the batch without
-  leaving the presenter waiting; synchronous tool exceptions remain ordinary
-  tool failures.
+- Batched transcript events, including nested subagent and handler events, now
+  follow request order even when calls finish out of order. Asynchronous worker
+  cancellation aborts the batch without leaving the presenter waiting;
+  synchronous tool exceptions remain ordinary tool failures.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

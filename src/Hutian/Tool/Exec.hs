@@ -106,7 +106,6 @@ import Hutian.Transcript
   , ToolResult (..)
   , TranscriptEvent (..)
   )
-import Hutian.Transcript.Recorder (Transcript)
 import Hutian.Web (fetchResultText, fetchUrl)
 import Hutian.Verbosity
   ( RenderMode (..)
@@ -141,12 +140,11 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeMcpSessions :: McpSessionCache
   -- | Structured recording, independent of what the terminal displays. The
   -- recorder callback lets a batched call queue events for ordered replay.
-  , toolRuntimeTranscript :: Maybe Transcript
   , toolRuntimeRecord :: TranscriptEvent -> IO ()
   -- | The output sink is explicit so a batched call can queue a nested agent's
   -- output and present it when the call reaches the front.
-  , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
-  , toolRuntimeHandler :: Output -> String -> String -> HandlerConfig -> String -> IO (Either String String)
+  , toolRuntimeSubagent :: Output -> (TranscriptEvent -> IO ()) -> SubagentConfig -> String -> IO (Either String String)
+  , toolRuntimeHandler :: Output -> (TranscriptEvent -> IO ()) -> String -> String -> HandlerConfig -> String -> IO (Either String String)
   }
 
 -- | Run the requested calls using the full tool configuration. A turn's calls
@@ -589,7 +587,15 @@ runToolCallWithPlan runtime conversation call plan = do
         Just config -> do
           result <-
             outputSubagentCursor output
-              (toolRuntimeHandler runtime output serverName toolName config raw)
+              ( toolRuntimeHandler
+                  runtime
+                  output
+                  (toolRuntimeRecord runtime)
+                  serverName
+                  toolName
+                  config
+                  raw
+              )
           case result of
             Left message -> finishError message
             Right answer -> do
@@ -699,7 +705,10 @@ runToolCallWithPlan runtime conversation call plan = do
           finishRaw text
 
     runSubagentTool agent prompt = do
-      result <- outputSubagentCursor output (toolRuntimeSubagent runtime output agent prompt)
+      result <-
+        outputSubagentCursor
+          output
+          (toolRuntimeSubagent runtime output (toolRuntimeRecord runtime) agent prompt)
       finish result
 
     runMcpTool server tool arguments = do

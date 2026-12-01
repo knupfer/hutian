@@ -62,6 +62,7 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
+import Hutian.Transcript (TranscriptEvent (..))
 import Hutian.Transcript.Recorder (closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist)
@@ -396,7 +397,7 @@ tests =
               let runtime =
                     baseRuntime
                       { toolRuntimeVerbosity = VerbosityNormal
-                      , toolRuntimeSubagent = \_ _ _ -> pure (Right "final answer\n")
+                      , toolRuntimeSubagent = \_ _ _ _ -> pure (Right "final answer\n")
                       }
                   catalog =
                     toolCatalog
@@ -513,7 +514,7 @@ tests =
             runtime <- testToolRuntime directory jobs Nothing silentOutput
             let concurrentRuntime =
                   runtime
-                    { toolRuntimeSubagent = \_ _ prompt -> do
+                    { toolRuntimeSubagent = \_ _ _ prompt -> do
                         count <-
                           modifyMVar started $ \current ->
                             pure (current + 1, current + 1)
@@ -557,7 +558,7 @@ tests =
             runtime <- testToolRuntime directory jobs Nothing output
             let askingRuntime =
                   runtime
-                    { toolRuntimeSubagent = \subOutput _ prompt -> do
+                    { toolRuntimeSubagent = \subOutput _ _ prompt -> do
                         decision <-
                           outputConfirmToolCommand subOutput MainContext "shell" "echo"
                         atomicModifyIORef' decisions (\seen -> (decision : seen, ()))
@@ -631,7 +632,7 @@ tests =
             baseRuntime <- testToolRuntime directory jobs Nothing output
             let runtime =
                   baseRuntime
-                    { toolRuntimeSubagent = \subOutput _ _ -> do
+                    { toolRuntimeSubagent = \subOutput _ _ _ -> do
                         -- The presenter must show this while the call is still
                         -- running, otherwise the wait below never ends.
                         outputPresent subOutput (PresentChunk "streamed")
@@ -673,7 +674,7 @@ tests =
             baseRuntime <- testToolRuntime directory jobs Nothing output
             let runtime =
                   baseRuntime
-                    { toolRuntimeSubagent = \_ _ prompt -> do
+                    { toolRuntimeSubagent = \_ _ _ prompt -> do
                         putMVar sibling ()
                         pure (Right ("answer " ++ prompt))
                     }
@@ -875,13 +876,53 @@ tests =
             assertBool "the first request precedes its result" (before request1 result1)
             assertBool "the first result precedes the second request" (before result1 request2)
             assertBool "the second request precedes its result" (before request2 result2)
+    , testCase "nested transcript events use the batch queue" $
+        withTemporaryDirectory "hutian-batch-transcript-nested" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            transcript <- openTranscript (directory </> "session")
+            base <- testToolRuntime directory jobs (Just transcript) silentOutput
+            let runtime =
+                  base
+                    { toolRuntimeSubagent =
+                        \_ record _ _ -> do
+                          record (TranscriptAssistant MainContext "nested" [])
+                          pure (Right "subagent answer")
+                    }
+                catalog =
+                  toolCatalog
+                    (defaultToolConfig {toolSubagent = [cheapAgent]})
+            _ <-
+              runToolCallsWith
+                runtime
+                catalog
+                emptyConversation
+                [ subagentCallWith "call-1" "task"
+                , shellCallWith "call-2" "printf two"
+                ]
+            closeTranscript transcript
+            jsonl <- readFile (directory </> "session.jsonl")
+            let entries = lines jsonl
+                findLine needles =
+                  elemIndex
+                    True
+                    [ all (`isInfixOf` entry) needles
+                    | entry <- entries
+                    ]
+                nested = findLine ["\"text\":\"nested\""]
+                secondRequest =
+                  findLine ["\"type\":\"tool.request\"", "\"displayName\":\"shell\""]
+                before first second =
+                  case (first, second) of
+                    (Just left, Just right) -> left < right
+                    _ -> False
+            assertBool "the nested event precedes the second call" (before nested secondRequest)
     , testCase "one failing call does not discard the others" $
         withTemporaryDirectory "hutian-batch-exception" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             runtime <- testToolRuntime directory jobs Nothing silentOutput
             let exceptionRuntime =
                   runtime
-                    { toolRuntimeSubagent = \_ _ prompt ->
+                    { toolRuntimeSubagent = \_ _ _ prompt ->
                         if prompt == "boom"
                           then ioError (userError "boom")
                           else pure (Right "fine")
@@ -906,7 +947,7 @@ tests =
             runtime <- testToolRuntime directory jobs Nothing silentOutput
             let asyncRuntime =
                   runtime
-                    { toolRuntimeSubagent = \_ _ _ -> throwIO ThreadKilled
+                    { toolRuntimeSubagent = \_ _ _ _ -> throwIO ThreadKilled
                     }
                 catalog =
                   toolCatalog
@@ -953,7 +994,7 @@ tests =
                 (recordingOutput events (const ToolApproved))
             let runtime =
                   baseRuntime
-                    { toolRuntimeSubagent = \_ _ _ -> pure (Left "boom")
+                    { toolRuntimeSubagent = \_ _ _ _ -> pure (Left "boom")
                     }
                 catalog =
                   toolCatalog

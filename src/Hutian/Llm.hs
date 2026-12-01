@@ -43,10 +43,6 @@ import Hutian.Llm.Stream
 import Hutian.Llm.UnixSocket (postUnixStream)
 import Hutian.Render (TurnContext)
 import Hutian.Transcript (TranscriptEvent (..))
-import Hutian.Transcript.Recorder
-  ( Transcript
-  , recordTranscriptMaybe
-  )
 import Hutian.Verbosity (Verbosity)
 import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
@@ -64,7 +60,7 @@ data LlmOutput = LlmOutput
   -- | Terminal width used to lay out Markdown tables.
   , llmOutputWidth :: Int
   -- | Structured recording is independent of what the terminal displays.
-  , llmOutputTranscript :: Maybe Transcript
+  , llmOutputRecord :: TranscriptEvent -> IO ()
   }
 
 -- | Load settings and the positional prompt arguments. File-backed model and
@@ -141,8 +137,8 @@ runRequest output interruptFlag settings body = do
         Just (Right response) -> pure response
   where
     recordInterrupted current =
-      recordTranscriptMaybe
-        (llmOutputTranscript current)
+      llmOutputRecord
+        current
         (TranscriptInterrupted (llmOutputContext current))
 
 streamCompletion :: LlmOutput -> InterruptFlag -> LlmSettings -> Value -> IO LlmResult
@@ -287,8 +283,8 @@ processLine output rawLine state presenter =
       case eventReasoning streamEvent of
         Just text
           | not (Text.null text) ->
-              recordTranscriptMaybe
-                (llmOutputTranscript current)
+              llmOutputRecord
+                current
                 ( TranscriptReasoning
                     (llmOutputContext current)
                     (Text.unpack text)

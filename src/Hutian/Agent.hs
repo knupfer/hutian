@@ -73,10 +73,6 @@ import Hutian.Tool.Config
 import Hutian.Tool.Error (toolError)
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
 import Hutian.Transcript (TranscriptEvent (..))
-import Hutian.Transcript.Recorder
-  ( Transcript
-  , recordTranscriptMaybe
-  )
 import Hutian.Verbosity
   ( Verbosity (..)
   , handlerBodyVisible
@@ -98,8 +94,9 @@ data RuntimeEnv = RuntimeEnv
   , envMaxToolResultBytes :: Int
   -- | The limit for one foreground shell command, in seconds.
   , envShellTimeoutSeconds :: Int
-  -- | Structured session recording, if the user requested a transcript.
-  , envTranscript :: Maybe Transcript
+  -- | Structured session recording, if the user requested a transcript. The
+  -- callback is replaced by a queue sink for a batched call.
+  , envRecord :: TranscriptEvent -> IO ()
   -- | How turns present their activity. Batch runs use the silent output.
   , envOutput :: Output
   }
@@ -143,12 +140,12 @@ runInput env mode text conversation =
     TermInput ->
       runTerminalInput
         (envWorkingDirectory env)
-        (envTranscript env)
+        (envRecord env)
         conversation
         text
 
 recordEvent :: RuntimeEnv -> TranscriptEvent -> IO ()
-recordEvent env = recordTranscriptMaybe (envTranscript env)
+recordEvent = envRecord
 
 -- | Run a prompt through the model, executing any tools it requests and
 -- feeding the results back until it produces a final answer.
@@ -203,14 +200,13 @@ runModelTurn
   -> IO (Conversation, LlmResult)
 runModelTurn interrupt settings runtime conversation prompt = do
   output <- llmOutputFor runtime
-  let transcript = toolRuntimeTranscript runtime
+  let recordTranscript = toolRuntimeRecord runtime
       context = toolRuntimeContext runtime
       recordAssistant result =
         case (llmResponseText result, llmToolCalls result) of
           (Nothing, []) -> pure ()
           (answer, calls) ->
-            recordTranscriptMaybe
-              transcript
+            recordTranscript
               (TranscriptAssistant context (fromMaybe "" answer) calls)
       loop =
         LlmLoop
@@ -245,8 +241,7 @@ toolRuntime env context =
     , toolRuntimeInterrupt = Just (envInterrupt env)
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
-    , toolRuntimeTranscript = envTranscript env
-    , toolRuntimeRecord = recordTranscriptMaybe (envTranscript env)
+    , toolRuntimeRecord = envRecord env
     , toolRuntimeSubagent = runSubagent env context
     , toolRuntimeHandler = runResultHandler env context
     }
@@ -255,13 +250,15 @@ runSubagent
   :: RuntimeEnv
   -> TurnContext
   -> Output
+  -> (TranscriptEvent -> IO ())
   -> SubagentConfig
   -> String
   -> IO (Either String String)
-runSubagent env context output config =
+runSubagent env context output record config =
   runAgent
     env
     output
+    record
     context
     SubagentPromptPresentation
     (subagentName config)
@@ -274,15 +271,17 @@ runResultHandler
   :: RuntimeEnv
   -> TurnContext
   -> Output
+  -> (TranscriptEvent -> IO ())
   -> String
   -> String
   -> AgentConfig
   -> String
   -> IO (Either String String)
-runResultHandler env parent output serverName localName =
+runResultHandler env parent output record serverName localName =
   runAgent
     env
     output
+    record
     parent
     (HandlerPromptPresentation displayedOutput)
     (mcpHandlerName serverName localName)
@@ -293,13 +292,14 @@ runResultHandler env parent output serverName localName =
 runAgent
   :: RuntimeEnv
   -> Output
+  -> (TranscriptEvent -> IO ())
   -> TurnContext
   -> PromptPresentation
   -> String
   -> AgentConfig
   -> String
   -> IO (Either String String)
-runAgent env output parent presentation agentName agent prompt = do
+runAgent env output record parent presentation agentName agent prompt = do
   -- The name is only unique within one tool namespace. Nested configurations
   -- may reuse it, so the cached catalog is keyed by the agent's tools as well;
   -- otherwise the second agent would inherit the first agent's policies and
@@ -321,7 +321,12 @@ runAgent env output parent presentation agentName agent prompt = do
           , settingSystemPrompt = SystemPrompt (agentSystemPrompt agent)
           , settingTools = tools
           }
-      childEnv = env {envSettings = subagentSettings, envOutput = output}
+      childEnv =
+        env
+          { envSettings = subagentSettings
+          , envOutput = output
+          , envRecord = record
+          }
       runtime = toolRuntime childEnv childContext
   when (settingVerbosity (envSettings env) == VerbosityHigh) $ do
     outputPresent
@@ -341,8 +346,7 @@ runAgent env output parent presentation agentName agent prompt = do
       outputPresent
         output
         (PresentHandlerPrompt childContext (askLabel childContext) showBody prompt)
-  recordTranscriptMaybe
-    (envTranscript env)
+  record
     (TranscriptAgentPrompt childContext (askLabel childContext) prompt)
   (_, finalResult) <-
     runModelTurn
@@ -364,35 +368,33 @@ llmOutputFor runtime = do
       { llmOutputWrite =
           outputPresent (toolRuntimeOutput runtime) . PresentChunk
       , llmOutputErrorLine = \message -> do
-          recordTranscriptMaybe
-            (toolRuntimeTranscript runtime)
-            (TranscriptDiagnostic message)
+          toolRuntimeRecord runtime (TranscriptDiagnostic message)
           outputDiagnostic (toolRuntimeOutput runtime) message
       , llmOutputContext = toolRuntimeContext runtime
       , llmOutputVerbosity = toolRuntimeVerbosity runtime
       , llmOutputWidth = width
-      , llmOutputTranscript = toolRuntimeTranscript runtime
+      , llmOutputRecord = toolRuntimeRecord runtime
       }
 
-runTerminalInput :: FilePath -> Maybe Transcript -> Conversation -> String -> IO Conversation
-runTerminalInput workingDirectory transcript conversation text =
+runTerminalInput :: FilePath -> (TranscriptEvent -> IO ()) -> Conversation -> String -> IO Conversation
+runTerminalInput workingDirectory record conversation text =
   case classifyTerminalInput text of
     NoTerminalInput -> pure conversation
-    SingleLineInput line -> runTerminalScript workingDirectory transcript conversation line
-    MultiLineInput script -> runTerminalScript workingDirectory transcript conversation script
+    SingleLineInput line -> runTerminalScript workingDirectory record conversation line
+    MultiLineInput script -> runTerminalScript workingDirectory record conversation script
 
-runTerminalScript :: FilePath -> Maybe Transcript -> Conversation -> String -> IO Conversation
-runTerminalScript workingDirectory transcript conversation command = do
-  recordTranscriptMaybe transcript (TranscriptTerminalCommand command)
+runTerminalScript :: FilePath -> (TranscriptEvent -> IO ()) -> Conversation -> String -> IO Conversation
+runTerminalScript workingDirectory record conversation command = do
+  record (TranscriptTerminalCommand command)
   printOutputLabelIn MainContext "shell" TermOutput
-  withGrayOutput (runStreamingCommand transcript workingDirectory command)
+  withGrayOutput (runStreamingCommand record workingDirectory command)
   pure (appendTerminal command conversation)
 
 -- | Run a command the user typed. A terminal gets inherited stdio so
 -- full-screen programs work; otherwise output is streamed through the
 -- sanitizer so escape sequences do not reach logs.
-runStreamingCommand :: Maybe Transcript -> FilePath -> String -> IO ()
-runStreamingCommand transcript workingDirectory command = do
+runStreamingCommand :: (TranscriptEvent -> IO ()) -> FilePath -> String -> IO ()
+runStreamingCommand record workingDirectory command = do
   interactive <- consoleIsInteractive
   result <-
     if interactive
@@ -406,6 +408,6 @@ runStreamingCommand transcript workingDirectory command = do
           command
   case result of
     Left message -> do
-      recordTranscriptMaybe transcript (TranscriptDiagnostic message)
+      record (TranscriptDiagnostic message)
       consoleWriteErrorLine message
     Right () -> pure ()
