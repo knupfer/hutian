@@ -56,6 +56,25 @@ unitTests =
           , "$$\\frac{a}{b}$$\n"
           , "```\ncode\n```\n"
           ]
+    , testCase "delimiters reset the content style before drawing" $
+        mapM_
+          (\(source, delimiter) -> do
+             let rendered = renderAll source
+             assertBool
+               ("expected a clean delimiter in " ++ show source)
+               ((delimiterReset ++ delimiterStyle ++ delimiter) `isInfixOf` rendered)
+             stripAnsi rendered @?= source
+          )
+          [ ("**bold**\n", "**")
+          , ("*italic*\n", "*")
+          , ("__strong__\n", "__")
+          , ("_em_\n", "_")
+          , ("~~gone~~\n", "~~")
+          , ("`code`\n", "`")
+          , ("[text](https://example.test)\n", "[")
+          , ("$x + y$\n", "$")
+          , ("$$\\frac{a}{b}$$\n", "$$")
+          ]
     , testCase "inline LaTeX is highlighted as LaTeX source, not math" $ do
         let source = "Euler: $e^{i\\pi} + 1 = 0$.\n"
             rendered = renderAll source
@@ -218,6 +237,17 @@ unitTests =
         let rendered = renderAll "- item\n1. ordered\n"
         assertBool "expected marker style" ("\ESC[1;38;2;250;179;135m" `isInfixOf` rendered)
         stripAnsi rendered @?= "- item\n1. ordered\n"
+    , testCase "list item text does not inherit the marker's bold style" $ do
+        let marker = "\ESC[1;38;2;250;179;135m"
+            reset = "\ESC[22m\ESC[39m"
+            bullet = renderAll "- item\n"
+            ordered = renderAll "1. item\n"
+        assertBool
+          "expected the bullet marker to be bold before its text"
+          ((marker ++ "-" ++ reset ++ " item") `isInfixOf` bullet)
+        assertBool
+          "expected the ordered marker to be bold before its text"
+          ((marker ++ "1." ++ reset ++ " item") `isInfixOf` ordered)
     , testCase "all heading levels use distinct styles" $
         mapM_
           (\(level, source, colour) -> do
@@ -474,6 +504,9 @@ thinkingBase = "\ESC[38;2;130;130;130m"
 
 delimiterStyle :: String
 delimiterStyle = "\ESC[2;38;2;127;132;156m"
+
+delimiterReset :: String
+delimiterReset = "\ESC[22m\ESC[23m\ESC[24m\ESC[29m"
 
 latexFunctionStyle :: String
 latexFunctionStyle = "\ESC[38;2;239;239;143"

@@ -48,6 +48,10 @@ All notable changes to Hutian are documented here. The format follows
 - Markdown thematic breaks now require one repeated marker character, so a
   mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
   `takeWidth` implementation instead of duplicating the width loop.
+- Markdown delimiters are drawn in the faint grey palette without inheriting
+  bold, italic, underline, or strikethrough from the text they delimit.
+- List item text no longer inherits the marker's bold style; markers keep
+  their accent colour and weight.
 - Built-in and MCP function schemas are built by one helper
   (`Hutian.Tool.Schema`). MCP structured results and non-text fallbacks are
   rendered as JSON instead of Haskell `show` output.

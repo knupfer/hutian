@@ -614,7 +614,7 @@ renderListStart context parts rest =
   listIndent parts
     ++ Ansi.styleCode (coloursMarker (contextColours context))
     ++ listMarker parts
-    ++ restoreForeground (contextBase context)
+    ++ boldOff (contextBase context)
     ++ highlightInline context rest
 
 
@@ -937,7 +937,6 @@ highlightInline context = go
   where
     base = contextBase context
     colours = contextColours context
-    restore = restoreForeground base
     codeColour = Ansi.styleCode (coloursCode colours)
     boldColour = Ansi.styleCode (coloursBold colours)
     italicColour = Ansi.styleCode (coloursItalic colours)
@@ -947,7 +946,7 @@ highlightInline context = go
 
     go input
       | Just (snippet, after) <- inlineLatex input =
-          latexSnippetText snippet ++ restore ++ go after
+          latexSnippetText snippet ++ go after
     go [] = ""
     go ('`' : rest) =
       case break (== '`') rest of
@@ -956,19 +955,18 @@ highlightInline context = go
             ++ codeColour
             ++ sanitize code
             ++ faintMarkup "`"
-            ++ restore
             ++ go after
         _ -> '`' : go rest
     go ('*' : '*' : rest) =
-      emphasis "**" boldColour (boldOff base) rest
+      emphasis "**" boldColour rest
     go ('_' : '_' : rest) =
-      emphasis "__" boldColour (boldOff base) rest
+      emphasis "__" boldColour rest
     go ('~' : '~' : rest) =
-      emphasis "~~" Ansi.strikeCode Ansi.noStrikeCode rest
+      emphasis "~~" Ansi.strikeCode rest
     go ('*' : rest) =
-      emphasis "*" italicColour (italicOff base) rest
+      emphasis "*" italicColour rest
     go ('_' : rest) =
-      emphasis "_" italicColour (italicOff base) rest
+      emphasis "_" italicColour rest
     go ('[' : rest) =
       case break (== ']') rest of
         (text, ']' : '(' : after) ->
@@ -981,7 +979,6 @@ highlightInline context = go
                 ++ linkColour
                 ++ sanitize url
                 ++ faintMarkup ")"
-                ++ linkOff base
                 ++ go more
             _ -> '[' : go rest
         _ -> '[' : go rest
@@ -990,22 +987,31 @@ highlightInline context = go
     go (character : rest) =
       sanitizeChar character : go rest
 
-    emphasis delimiter start end rest =
+    emphasis delimiter start rest =
       case breakOn delimiter rest of
         Just (body, after) ->
-          start
-            ++ faintMarkup delimiter
+          faintMarkup delimiter
             ++ start
             ++ sanitize body
             ++ faintMarkup delimiter
-            ++ end
             ++ go after
         Nothing -> delimiter ++ go rest
 
-    -- | Draw a piece of markup in the faint foreground and drop back to normal
-    -- intensity, so the highlighted content after it keeps its own colours.
+    -- | Draw a piece of markup in the faint foreground without any of the
+    -- styles of the content it delimits. Reset the attributes first, then
+    -- restore the base colour so the content that follows starts clean.
     faintMarkup value =
-      delimiterColour ++ value ++ Ansi.styleCode Ansi.normalIntensity
+      resetTextStyle
+        ++ delimiterColour
+        ++ value
+        ++ resetTextStyle
+        ++ restoreForeground base
+      where
+        resetTextStyle =
+          Ansi.styleCode Ansi.normalIntensity
+            ++ Ansi.styleCode Ansi.noItalic
+            ++ Ansi.styleCode Ansi.noUnderline
+            ++ Ansi.noStrikeCode
 
     latexSnippetText snippet =
       faintMarkup (latexOpen snippet)
@@ -1153,12 +1159,6 @@ darkenColours factor colours =
 
 boldOff :: String -> String
 boldOff base = Ansi.styleCode Ansi.normalIntensity ++ restoreForeground base
-
-italicOff :: String -> String
-italicOff base = Ansi.styleCode Ansi.noItalic ++ restoreForeground base
-
-linkOff :: String -> String
-linkOff base = Ansi.styleCode Ansi.noUnderline ++ restoreForeground base
 
 headingColour :: Int -> Ansi.Style
 headingColour level =
