@@ -94,6 +94,8 @@ data JobState = JobState
   , stateJobs :: Map.Map JobId RuntimeJob
   -- | Jobs whose shell exited but whose process group was still alive.
   , stateLeftovers :: Set.Set JobId
+  -- | Slots reserved by a start that is still spawning its process.
+  , stateStarting :: Int
   }
 
 data RuntimeJob = RuntimeJob
@@ -132,7 +134,7 @@ withNotifyingJobRuntime directory workingDirectory notify =
 newJobRuntime :: FilePath -> FilePath -> (Job -> IO ()) -> IO JobRuntime
 newJobRuntime root workingDirectory notify = do
   directory <- createSessionDirectory root
-  state <- newMVar (JobState firstJobId Map.empty Set.empty)
+  state <- newMVar (JobState firstJobId Map.empty Set.empty 0)
   pure (JobRuntime directory workingDirectory state notify)
 
 -- | Every runtime gets its own log directory, so ids that start again at 1
@@ -155,29 +157,48 @@ runtimeCounter = unsafePerformIO (newIORef 0)
 
 -- | Start a command in the background. The command runs in a new process group
 -- with stdin closed and stdout/stderr written to a log. Returns as soon as the
--- process is started; a waiter thread records the exit status.
+-- process is started; a waiter thread records the exit status. Capacity is
+-- reserved under the state lock, but the process is spawned outside it so job
+-- listing and output reads are not blocked by a slow spawn.
 startJob :: JobRuntime -> String -> IO (Either String Job)
 startJob runtime command = do
-  result <- modifyMVar (runtimeState runtime) $ \state ->
-    if runningCount state >= maxRunningJobs
+  reserved <- modifyMVar (runtimeState runtime) $ \state ->
+    if runningCount state + stateStarting state >= maxRunningJobs
       then pure (state, Left tooManyJobs)
-      else do
-        spawned <- spawnJob runtime (stateNextId state) command
-        pure $ case spawned of
-          Left message -> (state, Left message)
-          Right runtimeJob ->
-            let info = runtimeInfo runtimeJob
-                state' =
-                  state
-                    { stateNextId = nextJobId (stateNextId state)
-                    , stateJobs = Map.insert (jobId info) runtimeJob (stateJobs state)
-                    }
-             in (state', Right runtimeJob)
-  case result of
+      else
+        let identifier = stateNextId state
+            reservedState =
+              state
+                { stateNextId = nextJobId identifier
+                , stateStarting = stateStarting state + 1
+                }
+         in pure (reservedState, Right identifier)
+  case reserved of
     Left message -> pure (Left message)
-    Right runtimeJob -> do
-      _ <- forkIO (waitForJob runtime runtimeJob)
-      pure (Right (runtimeInfo runtimeJob))
+    Right identifier -> do
+      spawned <-
+        spawnJob runtime identifier command
+          `onException` releaseStarting runtime
+      case spawned of
+        Left message -> do
+          releaseStarting runtime
+          pure (Left message)
+        Right runtimeJob -> do
+          modifyMVar_ (runtimeState runtime) $ \state ->
+            pure
+              state
+                { stateStarting = stateStarting state - 1
+                , stateJobs =
+                    Map.insert identifier runtimeJob (stateJobs state)
+                }
+          _ <- forkIO (waitForJob runtime runtimeJob)
+          pure (Right (runtimeInfo runtimeJob))
+
+-- | Release a reserved start slot after a failed or interrupted spawn.
+releaseStarting :: JobRuntime -> IO ()
+releaseStarting runtime =
+  modifyMVar_ (runtimeState runtime) $ \state ->
+    pure state {stateStarting = stateStarting state - 1}
 
 -- | Jobs are listed in start order. Finished jobs stay available for output
 -- and status reporting until the shell exits.

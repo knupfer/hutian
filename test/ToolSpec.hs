@@ -570,6 +570,42 @@ tests =
               Just (status, conversation) -> do
                 status @?= ToolsCompleted
                 resultTexts conversation @?= ["answer one", "answer two"]
+    , testCase "a batch limits how many calls run at once" $
+        withTemporaryDirectory "hutian-batch-limited" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            active <- newIORef (0 :: Int)
+            peak <- newIORef (0 :: Int)
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
+            let limitedRuntime =
+                  runtime
+                    { toolRuntimeSubagent = \_ _ _ _ -> do
+                        current <-
+                          atomicModifyIORef' active $ \count ->
+                            let next = count + 1 in (next, next)
+                        atomicModifyIORef' peak (\seen -> (max seen current, ()))
+                        threadDelay 50000
+                        atomicModifyIORef' active (\count -> (count - 1, ()))
+                        pure (Right "ok")
+                    }
+                catalog =
+                  toolCatalog
+                    (defaultToolConfig {toolSubagent = [cheapAgent]})
+                calls =
+                  [ subagentCallWith ("call-" ++ show number) (show number)
+                  | number <- [1 .. 12 :: Int]
+                  ]
+            (status, conversation) <-
+              runToolCallsWith
+                limitedRuntime
+                catalog
+                emptyConversation
+                calls
+            status @?= ToolsCompleted
+            length (resultTexts conversation) @?= 12
+            readIORef peak >>= \maximumActive ->
+              assertBool
+                ("peak concurrency was " ++ show maximumActive)
+                (maximumActive <= 8)
     , testCase "a subagent inside a batch asks for its tools" $
         withTemporaryDirectory "hutian-batch-subagent-ask" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do

@@ -2,6 +2,7 @@ module JobsSpec (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Data.Either (lefts, rights)
 import Data.List (find)
 import Hutian.Jobs
 import Hutian.Jobs.Runtime
@@ -182,6 +183,20 @@ runtimeTests =
               assertBool
                 ("log should be capped, was " ++ show size)
                 (size <= 1024 * 1024)
+    , testCase "only eight background jobs may run at once" $
+        withTemporaryDirectory "hutian-jobs-limit" $ \directory ->
+          withJobRuntime directory directory $ \runtime -> do
+            results <-
+              mapM (const (startJob runtime "sleep 30")) [1 .. 9 :: Int]
+            let jobs = rights results
+            length jobs @?= 8
+            case lefts results of
+              [message] ->
+                message
+                  @?= "too many background jobs are already running; stop one first"
+              other ->
+                assertFailure ("unexpected start failures: " ++ show other)
+            mapM_ (killJob runtime . jobId) jobs
     , testCase "shutdown stops a group left by an exited shell" $
         withTemporaryDirectory "hutian-jobs" $ \directory -> do
           withJobRuntime directory directory $ \runtime -> do

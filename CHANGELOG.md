@@ -100,6 +100,12 @@ All notable changes to Hutian are documented here. The format follows
 - Outbound client identification uses one package-version value for the web
   `User-Agent` and MCP `clientInfo`, and the test suite checks it against
   Cabal's generated version.
+- Starting a background job reserves its slot under the runtime lock but spawns
+  the process outside it, so listing jobs and reading output are not blocked by
+  a slow spawn while the concurrency limit still holds.
+- Batched tool calls now run on a fixed eight-worker pool instead of one thread
+  per call, so a model cannot create an unbounded number of concurrent calls.
+  Ordered presentation and abort handling are unchanged.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

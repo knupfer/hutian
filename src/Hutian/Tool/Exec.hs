@@ -9,7 +9,7 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
-import Control.Concurrent (forkFinally)
+import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM
   ( STM
   , TMVar
@@ -21,6 +21,7 @@ import Control.Concurrent.STM
   , newTVarIO
   , orElse
   , putTMVar
+  , readTQueue
   , readTVar
   , retry
   , takeTMVar
@@ -29,8 +30,8 @@ import Control.Concurrent.STM
   , writeTQueue
   , writeTVar
   )
-import Control.Exception (SomeException, finally, onException)
-import Control.Monad (forM, when)
+import Control.Exception (finally, onException)
+import Control.Monad (forM, replicateM, when)
 import Data.Aeson (Value)
 import Hutian.Conversation
   ( Conversation
@@ -211,6 +212,13 @@ data BatchOutcome = BatchOutcome
 -- | The queued output for one call and the slot its outcome is delivered in.
 type BatchWorker = (CallQueue, TMVar BatchOutcome)
 
+-- | One call waiting for a pool worker.
+data BatchJob = BatchJob
+  { batchJobCall :: ToolCall
+  , batchJobQueue :: CallQueue
+  , batchJobResult :: TMVar BatchOutcome
+  }
+
 newCallQueue :: IO CallQueue
 newCallQueue =
   CallQueue <$> newTQueueIO <*> newTVarIO False <*> newTVarIO False
@@ -244,8 +252,9 @@ queuedOutput queue =
         )
 
 -- | Run every call in one turn concurrently and replay their output in request
--- order. Each call records its own result, and the conversation receives them
--- in the order the requests were made.
+-- order. A fixed worker pool bounds the number of calls that can run at once;
+-- the rest wait in the job queue. Each call records its own result, and the
+-- conversation receives them in the order the requests were made.
 runToolCallBatch
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
@@ -253,59 +262,90 @@ runToolCallBatch
   -> [ToolCall]
   -> IO (ToolRun, Conversation)
 runToolCallBatch planner runtime conversation calls = do
+  jobs <- newTQueueIO
   workers <- forM calls $ \call -> do
     queue <- newCallQueue
     result <- newEmptyTMVarIO
-    _ <-
-      forkFinally
-        (runBatchWorker planner runtime queue result call)
-        (finishAbortedWorker planner runtime queue result call)
+    atomically (writeTQueue jobs (BatchJob call queue result))
     pure (queue, result)
+  pool <-
+    replicateM
+      maxConcurrentBatchCalls
+      (forkIO (runBatchJobPool planner runtime jobs))
+  let stopPool = mapM_ killThread pool
   outcomes <-
     presentBatch
       (toolRuntimeRecord runtime)
       (toolRuntimeOutput runtime)
       workers
+      `onException` stopPool
+  stopPool
   let conversation' = foldl appendBatchOutcome conversation outcomes
       status
         | any outcomeAborted outcomes = ToolsAborted
         | otherwise = ToolsCompleted
   pure (status, conversation')
 
+-- | How many batch calls may execute at once. The queue keeps request order, so
+-- the head call is always among the first workers to start even when later
+-- calls block on approvals.
+maxConcurrentBatchCalls :: Int
+maxConcurrentBatchCalls = 8
+
+-- | One worker drains the job queue until the presenter stops it. A job killed
+-- by an asynchronous exception still publishes an aborted outcome, so the
+-- presenter cannot wait forever.
+runBatchJobPool
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> TQueue BatchJob
+  -> IO ()
+runBatchJobPool planner runtime jobs = do
+  job <- atomically (readTQueue jobs)
+  runBatchWorker
+    planner
+    runtime
+    (batchJobQueue job)
+    (batchJobResult job)
+    (batchJobCall job)
+    `onException` abortBatchWorker
+      planner
+      runtime
+      (batchJobQueue job)
+      (batchJobResult job)
+      (batchJobCall job)
+  runBatchJobPool planner runtime jobs
+
 -- | Deliver an aborted outcome if a worker died before it could publish one.
 -- This is the asynchronous-exception path: 'trySync' in the worker deliberately
 -- rethrows cancellation, but the presenter must still be released.
-finishAbortedWorker
+abortBatchWorker
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
   -> CallQueue
   -> TMVar BatchOutcome
   -> ToolCall
-  -> Either SomeException ()
   -> IO ()
-finishAbortedWorker planner runtime queue result call outcome =
-  case outcome of
-    Right () -> pure ()
-    Left _ -> do
-      inserted <-
-        atomically
-          ( tryPutTMVar
-              result
-              (BatchOutcome call (Left abortedToolMessage) True)
+abortBatchWorker planner runtime queue result call = do
+  inserted <-
+    atomically
+      ( tryPutTMVar
+          result
+          (BatchOutcome call (Left abortedToolMessage) True)
+      )
+  when inserted $ do
+    recordTool
+      runtime {toolRuntimeRecord = enqueueEvent queue . QueuedTranscript}
+      ( TranscriptToolResult
+          (toolRuntimeContext runtime)
+          ( ToolResult
+              (toolCallId call)
+              (planDisplayName (planner call) call)
+              ToolFailed
+              abortedToolMessage
           )
-      when inserted $ do
-        recordTool
-          runtime {toolRuntimeRecord = enqueueEvent queue . QueuedTranscript}
-          ( TranscriptToolResult
-              (toolRuntimeContext runtime)
-              ( ToolResult
-                  (toolCallId call)
-                  (planDisplayName (planner call) call)
-                  ToolFailed
-                  abortedToolMessage
-              )
-          )
-          `finally` atomically (writeTVar (callQueueDone queue) True)
+      )
+      `finally` atomically (writeTVar (callQueueDone queue) True)
 
 -- | Run one call on its own thread. Its output goes to its queue, and the
 -- presenter replays it when the call reaches the front. A synchronous exception
