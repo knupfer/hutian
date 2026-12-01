@@ -122,9 +122,11 @@ resultFromState state =
     -- sent. Such a call cannot be planned, so it is not handed to the executor.
     calls = filter (not . null . toolCallName) (IntMap.elems (streamToolCalls state))
     answer = streamAnswerText state
+    -- Empty content is not an answer. Returning 'Nothing' here keeps a
+    -- reasoning-only, stop-only, or incomplete stream from looking like a
+    -- successful empty answer.
     responseText
-      | not (streamSawData state) = Nothing
-      | Text.null answer && not (null calls) = Nothing
+      | Text.null answer = Nothing
       | otherwise = Just (Text.unpack answer)
 
 -- | Publish a stream result, but never expose partial tool calls when the

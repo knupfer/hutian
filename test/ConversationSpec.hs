@@ -36,11 +36,14 @@ unitTests =
               ]
     , testCase "empty system prompts are omitted" $
         requestMessages "" emptyConversation "hello" @?= [UserMessage "hello"]
-    , testCase "appendExchange records successful answers only" $ do
+    , testCase "appendExchange keeps a user prompt without an answer" $ do
         appendExchange "question" (Just "answer") emptyConversation
           @?= [UserEntry "question", AssistantEntry "answer"]
-        appendExchange "question" (Just "   ") emptyConversation @?= []
-        appendExchange "question" Nothing emptyConversation @?= []
+        appendExchange "question" (Just "   ") emptyConversation
+          @?= [UserEntry "question"]
+        appendExchange "question" Nothing emptyConversation
+          @?= [UserEntry "question"]
+        appendExchange "   " Nothing emptyConversation @?= []
     , testCase "appendTerminal records terminal commands" $
         appendTerminal "ls -la" emptyConversation @?= [TerminalEntry "ls -la"]
     , testCase "appendResult records a prompt, answer, and optional tool calls" $ do
@@ -51,6 +54,8 @@ unitTests =
           @?= [AssistantEntry "answer"]
         appendResult (Just "question") Nothing [call] emptyConversation
           @?= [UserEntry "question", AssistantToolCallEntry "" [call]]
+        appendResult (Just "question") Nothing [] emptyConversation
+          @?= [UserEntry "question"]
         appendResult Nothing (Just "checking") [call] emptyConversation
           @?= [AssistantToolCallEntry "checking" [call]]
     , testCase "assistant tool calls and results use tool messages" $ do
@@ -132,9 +137,10 @@ prop_historyRetained systemPrompt (Conv conversation) prompt =
 prop_exchangeAppended :: String -> String -> Property
 prop_exchangeAppended prompt answer =
   let conversation = appendExchange prompt (Just answer) emptyConversation
-   in if all isSpace answer
-        then conversation === []
-        else conversation === [UserEntry prompt, AssistantEntry answer]
+      expected =
+        [UserEntry prompt | not (all isSpace prompt)]
+          ++ [AssistantEntry answer | not (all isSpace answer)]
+   in conversation === expected
 
 prop_appendResultBound :: Maybe String -> Maybe String -> [(String, String, String)] -> Conv -> Property
 prop_appendResultBound prompt answer rawCalls (Conv conversation) =

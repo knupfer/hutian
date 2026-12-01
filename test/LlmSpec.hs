@@ -14,7 +14,7 @@ import Data.Word (Word8)
 import Hutian.Conversation (ConversationEntry (..), ToolCall (..), emptyConversation)
 import Hutian.Llm
 import Hutian.Policy (ToolPolicy (..))
-import Hutian.Tool.Catalog (ToolCatalog, toolCatalog)
+import Hutian.Tool.Catalog (ToolCatalog, catalogShell, toolCatalog)
 import Hutian.Tool.Config (AgentConfig (..), SubagentConfig (..), ToolConfig (..), defaultToolConfig)
 import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
@@ -159,6 +159,10 @@ unitTests =
         case launchWith ["--shell-timeout-seconds", "60"] of
           Right (launch, []) -> launchShellTimeoutSeconds launch @?= 60
           other -> assertFailure ("unexpected parse: " ++ show other)
+        case launchWith ["--shell-timeout-seconds", show maxShellTimeoutSeconds] of
+          Right (launch, []) ->
+            launchShellTimeoutSeconds launch @?= maxShellTimeoutSeconds
+          other -> assertFailure ("unexpected parse: " ++ show other)
         mapM_
           ( \value ->
               case launchWith ["--shell-timeout-seconds", value] of
@@ -168,7 +172,39 @@ unitTests =
                     ("--shell-timeout-seconds" `isInfixOf` message)
                 Right _ -> assertFailure ("invalid timeout accepted: " ++ value)
           )
-          ["0", "-1", "many"]
+          ["0", "-1", "many", show (maxShellTimeoutSeconds + 1)]
+    , testCase "tools-file policies must agree with explicit flags" $ do
+        let toolsJson =
+              "{\"shell\":\"ask\",\"webfetch\":\"deny\",\"subagent\":{},\"mcp\":{}}"
+            parse extra =
+              parseLlmLaunchWithFiles
+                [("/run/tools", toolsJson)]
+                (launchArguments ("--tools-file" : "/run/tools" : extra))
+        case parse [] of
+          Right (launch, []) ->
+            catalogShell (settingTools (launchLlm launch)) @?= ToolAsk
+          other -> assertFailure ("unexpected parse: " ++ show other)
+        case parse ["--model-shell", "ask", "--model-webfetch", "deny"] of
+          Right _ -> pure ()
+          Left message -> assertFailure message
+        case parse ["--model-shell", "deny"] of
+          Left message ->
+            assertBool
+              "the conflict names the tools file"
+              ("conflicts with --tools-file" `isInfixOf` message)
+          Right _ -> assertFailure "a mismatched shell policy must fail"
+        case parse ["--model-webfetch", "allow"] of
+          Left message ->
+            assertBool
+              "the conflict names the tools file"
+              ("conflicts with --tools-file" `isInfixOf` message)
+          Right _ -> assertFailure "a mismatched webfetch policy must fail"
+        case parse ["--subagent-file", "/run/subagents"] of
+          Left message ->
+            assertBool
+              "the conflict names both options"
+              ("--subagent-file cannot be combined with --tools-file" `isInfixOf` message)
+          Right _ -> assertFailure "a separate subagent file must be rejected"
     , testCase "parseLlmSettings rejects positional arguments" $
         case
             parseLlmSettings

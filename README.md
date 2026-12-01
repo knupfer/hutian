@@ -126,8 +126,10 @@ terminals and no prompt argument is given. Any other invocation runs one batch
 turn instead: the positional arguments are the first user message, or stdin is
 read to EOF when there are none. Batch mode shows no prompt, suppresses
 reasoning, tool calls, and tool output, denies `"ask"` tools because there is no
-approval prompt, and writes only the main agent's final answer to stdout.
-Diagnostics stay on stderr. If stdin is a terminal and no prompt is given, batch
+approval prompt, and writes only the main agent's final answer to stdout. A
+turn with no final answer exits with an error instead of printing an empty
+answer. Diagnostics stay on stderr. If stdin is a terminal and no prompt is
+given, batch
 mode reports how to supply one instead of reading a blind prompt.
 
 ```console
@@ -256,7 +258,7 @@ map.
 | `output.maxToolResultBytes` | Byte budget for one shell, webfetch, or MCP result (default 8192). |
 | `output.transcript` | Record each session under `$XDG_STATE_HOME/hutian/transcripts/`. |
 | `agent.model` | Model name sent to the endpoint. |
-| `agent.shellTimeoutSeconds` | Limit for one foreground `shell` command, in seconds. |
+| `agent.shellTimeoutSeconds` | Limit for one foreground `shell` command, in seconds (at most 86400). |
 | `agent.systemPrompt` | System message for every request. |
 | `agent.tools` | `shell`, `webfetch`, `subagent`, and `mcp` policies. |
 

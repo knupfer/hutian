@@ -62,13 +62,23 @@ appendTerminal :: String -> Conversation -> Conversation
 appendTerminal command conversation =
   conversation ++ [TerminalEntry command]
 
+-- | Append an exchange. A non-blank user prompt is retained even when the model
+-- produced no usable answer, so an interrupted or empty turn does not disappear
+-- from the history. The assistant entry is added only for non-blank text.
 {-@ appendExchange :: prompt:String -> answer:Maybe String -> conversation:Conversation ->
       {v:Conversation | len v >= len conversation && len v <= len conversation + 2} @-}
 appendExchange :: String -> Maybe String -> Conversation -> Conversation
-appendExchange prompt (Just answer) conversation
-  | not (all isSpace answer) =
-      conversation ++ [UserEntry prompt, AssistantEntry answer]
-appendExchange _ _ conversation = conversation
+appendExchange prompt answer conversation =
+  withPrompt ++ assistant
+  where
+    withPrompt
+      | all isSpace prompt = conversation
+      | otherwise = conversation ++ [UserEntry prompt]
+    assistant =
+      case answer of
+        Just text
+          | not (all isSpace text) -> [AssistantEntry text]
+        _ -> []
 
 {-@ appendAssistant :: answer:String -> conversation:Conversation ->
       {v:Conversation | len v >= len conversation && len v <= len conversation + 1} @-}

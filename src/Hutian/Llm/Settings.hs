@@ -8,6 +8,7 @@ module Hutian.Llm.Settings
   , SystemPrompt (..)
   , LlmSettings (..)
   , LaunchSettings (..)
+  , maxShellTimeoutSeconds
   , parseLlmSettingsWithFiles
   , parseLlmLaunchWithFiles
   , llmFilePaths
@@ -35,7 +36,7 @@ import Hutian.Cli
   , requiredOption
   , usageLine
   )
-import Hutian.Policy (ToolPolicy (..), toolPolicyFromArgument)
+import Hutian.Policy (ToolPolicy (..), toolPolicyArgument, toolPolicyFromArgument)
 import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Catalog (ToolCatalog, toolCatalog)
 import Hutian.Tool.Config
@@ -46,6 +47,12 @@ import Hutian.Tool.Config
 import Hutian.Tool.Namespace (validateToolConfig)
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..), verbosityFromArgument)
+
+-- | The longest accepted foreground-command timeout. Keeping seconds in a
+-- small range prevents the microseconds conversion from overflowing and bounds
+-- how long one tool call can hold a turn open.
+maxShellTimeoutSeconds :: Int
+maxShellTimeoutSeconds = 24 * 60 * 60
 
 -- | Connection settings supplied by the launcher.
 data LlmSettings = LlmSettings
@@ -190,10 +197,23 @@ parseLlmLaunchWithFiles loaded arguments = do
         "--max-tool-result-bytes"
         defaultMaxToolResultBytes
 
-    parseShellTimeoutSeconds =
-      parsePositiveInt
-        "--shell-timeout-seconds"
-        defaultShellTimeoutSeconds
+    parseShellTimeoutSeconds options = do
+      value <-
+        parsePositiveInt
+          "--shell-timeout-seconds"
+          defaultShellTimeoutSeconds
+          options
+      if value > maxShellTimeoutSeconds
+        then
+          Left
+            ( "invalid value for --shell-timeout-seconds: "
+                ++ show value
+                ++ " (expected a positive integer no greater than "
+                ++ show maxShellTimeoutSeconds
+                ++ ")\n"
+                ++ llmUsage
+            )
+        else Right value
 
     parsePositiveInt option fallback options =
       case optionValueFor option options of
@@ -231,7 +251,18 @@ parseLlmLaunchWithFiles loaded arguments = do
       case optionValueFor "--tools-file" options of
         Just path -> do
           contents <- loadedContents "--tools-file" path
-          decodeFile "--tools-file" path contents
+          config <- decodeFile "--tools-file" path contents
+          shell <- policyOption "--model-shell" (toolShell config) options
+          webfetch <- policyOption "--model-webfetch" (toolWebfetch config) options
+          ensurePolicyMatches "--model-shell" (toolShell config) shell
+          ensurePolicyMatches "--model-webfetch" (toolWebfetch config) webfetch
+          case optionValueFor "--subagent-file" options of
+            Just _ ->
+              Left
+                ( "--subagent-file cannot be combined with --tools-file\n"
+                    ++ llmUsage
+                )
+            Nothing -> pure config
         Nothing -> do
           shell <- policyOption "--model-shell" ToolDeny options
           webfetch <- policyOption "--model-webfetch" ToolDeny options
@@ -242,6 +273,20 @@ parseLlmLaunchWithFiles loaded arguments = do
               , toolWebfetch = webfetch
               , toolSubagent = subagent
               }
+
+    ensurePolicyMatches flag expected actual
+      | expected == actual = Right ()
+      | otherwise =
+          Left
+            ( "option "
+                ++ flag
+                ++ " = "
+                ++ toolPolicyArgument actual
+                ++ " conflicts with --tools-file, which sets "
+                ++ toolPolicyArgument expected
+                ++ "\n"
+                ++ llmUsage
+            )
 
     policyOption flag fallback options =
       case optionValueFor flag options of

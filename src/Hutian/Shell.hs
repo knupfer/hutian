@@ -88,6 +88,17 @@ maxCapturedStreamBytes = 4 * 1024 * 1024
 timeoutExitCode :: ExitCode
 timeoutExitCode = ExitFailure 124
 
+-- | Convert a positive timeout to microseconds without overflowing 'Int' even
+-- for a caller that bypasses the settings parser. The cap is far beyond any
+-- real command lifetime.
+microsecondsForSeconds :: Int -> Int
+microsecondsForSeconds seconds =
+  fromInteger
+    ( min
+        (toInteger (maxBound :: Int))
+        (toInteger seconds * 1000000)
+    )
+
 -- | The default limit for one foreground shell command.
 defaultShellTimeoutSeconds :: Int
 defaultShellTimeoutSeconds = 300
@@ -148,7 +159,7 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
         outcome <-
           ( if limitSeconds <= 0
               then Just <$> body
-              else timeout (limitSeconds * 1000000) body
+              else timeout (microsecondsForSeconds limitSeconds) body
           )
             `onException` cleanup
         case outcome of

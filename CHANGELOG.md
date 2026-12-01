@@ -61,6 +61,14 @@ All notable changes to Hutian are documented here. The format follows
   recurses into subagent and handler tools.
 - A successful MCP result handler now records its answer as a `tool.result`
   transcript event instead of leaving the tool request unpaired.
+- `--tools-file` is authoritative: explicit `--model-shell` and
+  `--model-webfetch` flags must agree with it, and `--subagent-file` cannot be
+  combined with it. The shell timeout is capped at one day, with a safe
+  microsecond conversion even for direct callers.
+- Empty, reasoning-only, stop-only, and incomplete tool-call streams are no
+  longer reported as a successful empty answer. Batch mode exits with an error,
+  and the user prompt remains in the conversation after an interrupted or empty
+  turn.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

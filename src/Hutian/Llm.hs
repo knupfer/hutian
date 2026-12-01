@@ -214,9 +214,10 @@ handleStreamResponse output interruptFlag code reader
       let (_, finalOutput) = finishPresentation endPresenter
       emitText output finalOutput
       interrupted <- isInterrupted interruptFlag
-      unless (interrupted || streamSawData endState) $
+      let result = resultUnlessInterrupted interrupted endState
+      unless (interrupted || hasModelOutput result) $
         llmOutputErrorLine output "llm: no response content received"
-      pure (resultUnlessInterrupted interrupted endState)
+      pure result
 
 consumeResponse
   :: LlmOutput
@@ -297,6 +298,14 @@ processLine output rawLine state presenter =
 emitText :: LlmOutput -> String -> IO ()
 emitText output text =
   unless (null text) (llmOutputWrite output text)
+
+-- | Whether a finished stream produced something the model loop can act on.
+-- Reasoning alone, an empty content event, or only [DONE] is not output.
+hasModelOutput :: LlmResult -> Bool
+hasModelOutput result =
+  case llmResponseText result of
+    Just _ -> True
+    Nothing -> not (null (llmToolCalls result))
 
 -- | Error responses are diagnostics, not data. Read a bounded prefix so a
 -- misbehaving upstream cannot make the shell buffer an arbitrary body.

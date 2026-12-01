@@ -17,7 +17,7 @@ tests =
     [ testCase "reasoning does not become answer text" $ do
         let state = applyAll [reasoningEvent "thinking\n"]
             result = resultFromState state
-        llmResponseText result @?= Just ""
+        llmResponseText result @?= Nothing
         llmToolCalls result @?= []
     , testCase "content is accumulated as the answer" $ do
         let state = applyAll [reasoningEvent "thinking", contentEvent "hello\n"]
@@ -46,7 +46,7 @@ tests =
         let state =
               applyAll
                 [toolEvent (ToolCallDelta 0 (Just "call-1") Nothing (Just "{\"command\":"))]
-        resultFromState state @?= LlmResult (Just "") []
+        resultFromState state @?= LlmResult Nothing []
     , testCase "an interrupted stream never publishes partial tool calls" $ do
         let state =
               applyAll
@@ -60,10 +60,11 @@ tests =
     , testCase "a stop event marks the stream done" $ do
         let state = applyAll [StreamEvent Nothing Nothing Nothing [] True]
         assertBool "stream done" (streamDone state)
+        resultFromState state @?= LlmResult Nothing []
     , testCase "empty content events do not add answer text" $ do
         let state = applyAll [contentEvent ""]
         streamAnswerText state @?= ""
-        resultFromState state @?= LlmResult (Just "") []
+        resultFromState state @?= LlmResult Nothing []
     ]
 
 applyAll :: [StreamEvent] -> StreamState
