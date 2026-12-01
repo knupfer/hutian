@@ -67,6 +67,7 @@ import Hutian.Tool.Config
   , agentDescription
   , handlerConfigFor
   )
+import Hutian.Tool.Error (toolError)
 
 -- | Whether a shell command should block the current turn or run as a job.
 data CommandMode
@@ -413,21 +414,21 @@ disabledText (McpRef server _) =
 planToolWith :: ToolCatalog -> ToolCall -> ToolPlan
 planToolWith catalog call =
   case resolveTool catalog (toolCallName call) of
-    Nothing -> PlanRefuse ("tool error: unknown tool: " ++ toolCallName call)
+    Nothing -> PlanRefuse (toolError ("unknown tool: " ++ toolCallName call))
     Just ref ->
       case policyFor catalog ref of
         Just policy
           | policy /= ToolDeny ->
               case decodeToolAction ref call of
-                Left message -> PlanRefuse ("tool error: " ++ message)
+                Left message -> PlanRefuse (toolError message)
                 Right action -> PlanExecute (approvalFor policy action) action
-        _ -> PlanRefuse ("tool error: " ++ disabledText ref)
+        _ -> PlanRefuse (toolError (disabledText ref))
 
 -- | Shell-only planning, kept for callers that have no full tool configuration.
 -- A denied shell refuses before resolving any name, so the model cannot probe
 -- which tool names exist.
 planTool :: ToolPolicy -> ToolCall -> ToolPlan
-planTool ToolDeny _ = PlanRefuse "tool error: the model shell tools are disabled"
+planTool ToolDeny _ = PlanRefuse (toolError "the model shell tools are disabled")
 planTool policy call = planToolWith (shellOnlyCatalog policy) call
 
 approvalFor :: ToolPolicy -> ToolAction -> Approval

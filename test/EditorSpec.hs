@@ -4,6 +4,7 @@ import Data.Char (isControl, isSpace)
 import qualified Data.List.NonEmpty as NonEmpty
 import Hutian.Editor
 import Hutian.Key (Key (..), classifyChar, csiKey)
+import Hutian.Width (charDisplayWidth, displayWidth)
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -143,11 +144,19 @@ unitTests =
         wrapLine 0 "abc" @?= ["a", "b", "c"]
         wrapLine (-3) "abc" @?= ["a", "b", "c"]
         wrapLine 0 "" @?= [""]
+    , testCase "wrapLine counts wide characters as two cells" $ do
+        wrapLine 4 "日本語" @?= ["日本", "語"]
+        wrapLine 1 "日本" @?= ["日", "本"]
+    , testCase "wrapLine keeps combining marks with their character" $ do
+        wrapLine 1 "e\x0301x" @?= ["e\x0301", "x"]
+        wrapLine 2 "e\x0301x" @?= ["e\x0301x"]
     , testCase "layout clamps non-positive widths" $ do
         cursorPosition 0 "" (runText "abc") @?= (3, 0)
         physicalRows 0 "" (runText "ab") @?= ["a", "b", ""]
     , testCase "cursorPosition accounts for wrapping" $ do
         cursorPosition 3 "" (runText "abcdefg") @?= (2, 1)
+    , testCase "cursorPosition counts wide characters as two cells" $
+        cursorPosition 4 "" (runText "日本語") @?= (1, 2)
     , testCase "physicalRows includes a row for a cursor at a wrap boundary" $ do
         physicalRows 3 "" (runText "aaaaaa") @?= ["aaa", "aaa", ""]
     , testCase "prefixCharacterCounts distributes a prefix across rows" $ do
@@ -385,7 +394,7 @@ prop_wrapLine :: Int -> String -> Property
 prop_wrapLine width line =
   counterexample (show chunks) $
     concat chunks === line
-      .&&. property (all ((<= width') . length) chunks)
+      .&&. property (all (fits width') chunks)
       .&&. property (not (null chunks))
       .&&. property (null line || not (any null chunks))
   where
@@ -396,11 +405,20 @@ prop_wrapLineClampsWidth :: Int -> String -> Property
 prop_wrapLineClampsWidth width line =
   counterexample (show chunks) $
     concat chunks === line
-      .&&. property (all ((<= effective) . length) chunks)
+      .&&. property (all (fits effective) chunks)
       .&&. property (not (null chunks))
   where
     effective = max 1 width
     chunks = wrapLine width line
+
+-- | A chunk fits the width unless it is a single base character (plus any
+-- zero-width marks) that is itself wider than the width, which cannot be split
+-- any further.
+fits :: Int -> String -> Bool
+fits width chunk =
+  displayWidth chunk <= width || length (filter isBaseCharacter chunk) == 1
+  where
+    isBaseCharacter character = charDisplayWidth character > 0
 
 prop_cursorPositionClampsWidth :: Int -> Property
 prop_cursorPositionClampsWidth width =

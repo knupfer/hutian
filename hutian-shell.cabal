@@ -67,6 +67,7 @@ library
       Hutian.Context
       Hutian.Conversation
       Hutian.Editor
+      Hutian.Fence
       Hutian.Highlight
       Hutian.History
       Hutian.Http.Body
@@ -101,12 +102,14 @@ library
       Hutian.Tool.Catalog
       Hutian.Tool.Catalog.Cache
       Hutian.Tool.Config
+      Hutian.Tool.Error
       Hutian.Tool.Exec
       Hutian.Tool.ResultText
       Hutian.Transcript
       Hutian.Transcript.Recorder
       Hutian.Verbosity
       Hutian.Web
+      Hutian.Width
   build-depends:
       network
     , stm

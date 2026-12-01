@@ -12,16 +12,24 @@ module TestSupport
   , assertInfix
   , assertNotInfix
   , testJobId
+  , testToolRuntime
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, takeMVar, withMVar)
 import Control.Exception (IOException, finally, try)
 import qualified Data.ByteString as BS
 import Data.Maybe (fromMaybe)
+import Hutian.Context (TurnContext (MainContext))
 import Hutian.Jobs (JobId, jobIdFromInt)
+import Hutian.Jobs.Runtime (JobRuntime)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Llm (LlmOutput (..))
-import Hutian.Context (TurnContext (MainContext))
+import Hutian.Mcp (newMcpSessionCache)
+import Hutian.Output (Output)
+import Hutian.Shell (defaultShellTimeoutSeconds)
+import Hutian.Tool.Exec (ToolRuntime (..))
+import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
+import Hutian.Transcript.Recorder (Transcript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory
   ( createDirectory
@@ -192,3 +200,30 @@ assertNotInfix needle haystack =
 -- | A positive job id for tests that compare model or runtime output.
 testJobId :: Int -> JobId
 testJobId value = fromMaybe (error "test job id must be positive") (jobIdFromInt value)
+
+-- | A tool runtime with silent defaults. Callers override the fields they care
+-- about with a record update, so a new 'ToolRuntime' field does not break every
+-- suite that builds one.
+testToolRuntime
+  :: FilePath
+  -> JobRuntime
+  -> Maybe Transcript
+  -> Output
+  -> IO ToolRuntime
+testToolRuntime directory jobs transcript output = do
+  mcpSessions <- newMcpSessionCache
+  pure
+    ToolRuntime
+      { toolRuntimeJobs = jobs
+      , toolRuntimeWorkingDirectory = directory
+      , toolRuntimeContext = MainContext
+      , toolRuntimeVerbosity = VerbosityHigh
+      , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
+      , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
+      , toolRuntimeInterrupt = Nothing
+      , toolRuntimeOutput = output
+      , toolRuntimeMcpSessions = mcpSessions
+      , toolRuntimeTranscript = transcript
+      , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
+      , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
+      }

@@ -15,21 +15,10 @@ module Hutian.Llm
   , runLlmContinuation
   ) where
 
-import Control.Concurrent (forkIOWithUnmask, killThread)
-import Control.Concurrent.STM
-  ( atomically
-  , newEmptyTMVarIO
-  , orElse
-  , putTMVar
-  , takeTMVar
-  )
 import Control.Exception
   ( SomeException
   , displayException
   , evaluate
-  , finally
-  , mask
-  , onException
   , try
   )
 import Control.Monad (unless)
@@ -42,8 +31,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Hutian.Conversation (Conversation)
 import Hutian.Http.Body (readBodyAtMost)
-import Hutian.Http.Error (trySync)
-import Hutian.Interrupt (InterruptFlag, interruptPending, isInterrupted)
+import Hutian.Interrupt (InterruptFlag, isInterrupted, raceInterruptWith)
 import Hutian.Llm.Presentation
   ( StreamPresenter
   , finishPresentation
@@ -144,7 +132,8 @@ runRequest output interruptFlag settings body = do
       pure emptyLlmResult
     else do
       result <-
-        raceInterrupt
+        raceInterruptWith
+          "request thread terminated unexpectedly"
           interruptFlag
           (streamCompletion output interruptFlag settings body)
       case result of
@@ -160,32 +149,6 @@ runRequest output interruptFlag settings body = do
       recordTranscriptMaybe
         (llmOutputTranscript current)
         (TranscriptInterrupted (llmOutputContext current))
-
--- | Run a request in a worker thread and stop waiting as soon as the interrupt
--- flag is set. Killing the worker unblocks a body read that is waiting on the
--- network, and its bracket closes the connection. 'Nothing' means interrupted.
-raceInterrupt :: InterruptFlag -> IO a -> IO (Maybe (Either String a))
-raceInterrupt interruptFlag action = mask $ \restore -> do
-  outcome <- newEmptyTMVarIO
-  finished <- newEmptyTMVarIO
-  worker <-
-    forkIOWithUnmask $ \unmask ->
-      (unmask (trySync action) >>= atomically . putTMVar outcome)
-        `finally` atomically (putTMVar finished ())
-  let wait =
-        atomically $
-          (Just <$> takeTMVar outcome)
-            `orElse` (interruptPending interruptFlag >> pure Nothing)
-            `orElse` (takeTMVar finished >> pure (Just (Left terminatedUnexpectedly)))
-  result <- restore wait `onException` killThread worker
-  case result of
-    Just value -> pure (Just value)
-    Nothing -> do
-      killThread worker
-      atomically (takeTMVar finished)
-      pure Nothing
-  where
-    terminatedUnexpectedly = "request thread terminated unexpectedly"
 
 streamCompletion :: LlmOutput -> InterruptFlag -> LlmSettings -> Value -> IO LlmResult
 streamCompletion output interruptFlag settings body =

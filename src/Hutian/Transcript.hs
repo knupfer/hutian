@@ -28,6 +28,7 @@ import Hutian.Conversation
   , ToolCall (..)
   )
 import Hutian.Editor (InputMode (..))
+import Hutian.Fence (shiftMarkdownHeadings)
 import Hutian.Jobs (Job (..), jobIdText, jobStatusText)
 import Hutian.Render (ToolApproval (..))
 import System.FilePath
@@ -320,67 +321,3 @@ conversationEntryJSON entry =
 blockquote :: String -> String
 blockquote text = unlines (map ("> " ++) (lines text))
 
--- | Shift top-level ATX headings outside fenced code blocks. Setext headings and
--- headings nested in blockquotes or lists are left unchanged. Headings at level
--- six stay at level six because Markdown has no level seven.
-shiftMarkdownHeadings :: Int -> String -> String
-shiftMarkdownHeadings amount = unlines . go Nothing . lines
-  where
-    go _ [] = []
-    go fence (line : rest) =
-      case fence of
-        Just (character, length') ->
-          line
-            : go
-              ( if isClosingFence character length' line
-                  then Nothing
-                  else Just (character, length')
-              )
-              rest
-        Nothing ->
-          case openingFence line of
-            Just marker -> line : go (Just marker) rest
-            Nothing -> shiftLine amount line : go Nothing rest
-
--- | An opening fence is up to three spaces followed by at least three backticks
--- or tildes. Return the marker character and its run length.
-openingFence :: String -> Maybe (Char, Int)
-openingFence line =
-  case span (== ' ') line of
-    (spaces, rest)
-      | length spaces <= 3 ->
-          case rest of
-            character : _
-              | character == '`' || character == '~' ->
-                  let run = takeWhile (== character) rest
-                   in if length run >= 3
-                        then Just (character, length run)
-                        else Nothing
-            _ -> Nothing
-    _ -> Nothing
-
-isClosingFence :: Char -> Int -> String -> Bool
-isClosingFence character length' line =
-  case span (== ' ') line of
-    (spaces, rest)
-      | length spaces <= 3 ->
-          let (run, after) = span (== character) rest
-           in length run >= length' && all isSpace after
-    _ -> False
-
-shiftLine :: Int -> String -> String
-shiftLine amount line =
-  case span (== ' ') line of
-    (spaces, rest)
-      | length spaces <= 3 ->
-          let (hashes, after) = span (== '#') rest
-           in if not (null hashes)
-                && length hashes <= 6
-                && (null after || take 1 after == " ")
-                then
-                  spaces
-                    ++ hashes
-                    ++ replicate (min amount (6 - length hashes)) '#'
-                    ++ after
-                else line
-    _ -> line

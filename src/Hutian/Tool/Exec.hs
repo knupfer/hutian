@@ -10,7 +10,7 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
-import Control.Concurrent (forkIO, forkIOWithUnmask, killThread)
+import Control.Concurrent (forkIO)
 import Control.Concurrent.STM
   ( STM
   , TMVar
@@ -32,8 +32,6 @@ import Control.Concurrent.STM
 import Control.Exception
   ( SomeException
   , displayException
-  , finally
-  , mask
   , onException
   , try
   )
@@ -46,8 +44,7 @@ import Hutian.Conversation
   , appendToolResult
   )
 import Hutian.Context (TurnContext (MainContext))
-import Hutian.Http.Error (trySync)
-import Hutian.Interrupt (InterruptFlag, interruptPending)
+import Hutian.Interrupt (InterruptFlag, raceInterruptWith)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
   ( jobKillResult
@@ -103,6 +100,7 @@ import Hutian.Tool.Config
   , SubagentConfig (..)
   , handlerConfigFor
   )
+import Hutian.Tool.Error (toolError)
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes, limitResultText)
 import Hutian.Transcript
   ( ToolOutcome (..)
@@ -172,9 +170,9 @@ runToolCalls jobs workingDirectory policy conversation calls = do
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = Nothing
       , toolRuntimeSubagent = \_ _ _ ->
-          pure (Left "tool error: the model subagent tools are disabled")
+          pure (Left (toolError "the model subagent tools are disabled"))
       , toolRuntimeHandler = \_ _ _ _ _ ->
-          pure (Left "tool error: the model result handler is disabled")
+          pure (Left (toolError "the model result handler is disabled"))
       }
     conversation
     calls
@@ -407,7 +405,7 @@ appendBatchOutcome current outcome =
         current
 
 exceptionMessage :: SomeException -> String
-exceptionMessage exception = "tool error: " ++ displayException exception
+exceptionMessage = toolError . displayException
 
 -- | Show the start of an action that runs without an approval prompt. Approval
 -- prompts present their own command or arguments, so this only covers the
@@ -451,7 +449,7 @@ runToolCallWithPlan
 runToolCallWithPlan runtime conversation call plan = do
   recordTool runtime (TranscriptToolRequest context transcriptName call)
   case plan of
-    PlanRefuse message -> refuse message
+    PlanRefuse message -> finishFailure message
     PlanExecute approval action -> do
       decision <-
         case approval of
@@ -465,7 +463,7 @@ runToolCallWithPlan runtime conversation call plan = do
         RunNow -> pure ()
       case decision of
         ToolApproved -> executeAction action
-        ToolDenied -> refuse (deniedMessage action)
+        ToolDenied -> finishFailure (deniedMessage action)
         ToolAborted -> aborted
   where
     transcriptName = planDisplayName plan call
@@ -478,31 +476,24 @@ runToolCallWithPlan runtime conversation call plan = do
     showOutputBody = outputBodyVisible toolOutput
     present = outputPresent output
 
-    refuse message = do
-      recordToolResult ToolFailed message
-      pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
+    finishWith outcome run diagnostic message = do
+      when diagnostic (outputDiagnostic output message)
+      recordToolResult outcome message
+      pure (run, appendToolResult (toolCallId call) message conversation)
 
-    aborted = do
-      recordToolResult ToolFailed abortedToolMessage
-      pure (ToolsAborted, appendToolResult (toolCallId call) abortedToolMessage conversation)
+    aborted = finishWith ToolFailed ToolsAborted False abortedToolMessage
 
     finish :: Either String String -> IO (ToolRun, Conversation)
     finish = either finishError finishRaw
 
-    finishError message = do
-      outputDiagnostic output message
-      recordToolResult ToolFailed message
-      pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
+    finishError = finishWith ToolFailed ToolsCompleted True
 
-    -- | A failure whose text already contains the output, so it must not also be
-    -- copied to the diagnostics stream.
-    finishFailure message = do
-      recordToolResult ToolFailed message
-      pure (ToolsCompleted, appendToolResult (toolCallId call) message conversation)
+    -- | A failed result that is not copied to the diagnostics stream: either a
+    -- refusal that is fed back to the model, or a result whose text already
+    -- contains the output.
+    finishFailure = finishWith ToolFailed ToolsCompleted False
 
-    finishRaw raw = do
-      recordToolResult ToolSucceeded raw
-      pure (ToolsCompleted, appendToolResult (toolCallId call) raw conversation)
+    finishRaw = finishWith ToolSucceeded ToolsCompleted False
 
     recordToolResult outcome message =
       recordTool runtime
@@ -530,18 +521,21 @@ runToolCallWithPlan runtime conversation call plan = do
     confirmAction = confirmActionFor output context call
 
     deniedMessage action =
-      case action of
-        RunShell {} -> "tool error: the user did not approve the shell command"
-        FetchUrl {} -> "tool error: the user did not approve the webfetch"
-        CallMcp {} -> "tool error: the user did not approve the MCP tool call"
-        KillJob {} -> "tool error: the user did not approve stopping the job"
-        _ -> "tool error: the user did not approve the tool call"
+      toolError
+        ( case action of
+            RunShell {} -> "the user did not approve the shell command"
+            FetchUrl {} -> "the user did not approve the webfetch"
+            CallMcp {} -> "the user did not approve the MCP tool call"
+            KillJob {} -> "the user did not approve stopping the job"
+            _ -> "the user did not approve the tool call"
+        )
 
     executeAction action =
       case toolRuntimeInterrupt runtime of
         Nothing -> executeUninterrupted action
         Just flag -> do
-          outcome <- raceToolInterrupt flag (executeUninterrupted action)
+          outcome <-
+            raceInterruptWith "tool call terminated unexpectedly" flag (executeUninterrupted action)
           case outcome of
             Nothing -> aborted
             Just (Left message) -> finishError message
@@ -574,10 +568,12 @@ runToolCallWithPlan runtime conversation call plan = do
                   timedOut = shellResultTimedOut shellResult
                   message
                     | timedOut =
-                        "tool error: command timed out after "
-                          ++ show (toolRuntimeShellTimeoutSeconds runtime)
-                          ++ " seconds\n"
-                          ++ shellResultText shellResult
+                        toolError
+                          ( "command timed out after "
+                              ++ show (toolRuntimeShellTimeoutSeconds runtime)
+                              ++ " seconds\n"
+                              ++ shellResultText shellResult
+                          )
                     | otherwise = shellResultText shellResult
               (text, truncated) <- limitResult runtime message
               when showOutputBody $
@@ -718,28 +714,3 @@ limitResult runtime =
     (jobSessionDirectory (toolRuntimeJobs runtime))
     (toolRuntimeMaxToolResultBytes runtime)
 
--- | Run a tool action in a worker so Ctrl+C cancels it. Killing the worker gives
--- the action's cleanup a chance to run: captured shells terminate their process
--- group, and HTTP brackets close the connection.
-raceToolInterrupt :: InterruptFlag -> IO a -> IO (Maybe (Either String a))
-raceToolInterrupt flag action = mask $ \restore -> do
-  outcome <- newEmptyTMVarIO
-  finished <- newEmptyTMVarIO
-  worker <-
-    forkIOWithUnmask $ \unmask ->
-      (unmask (trySync action) >>= atomically . putTMVar outcome)
-        `finally` atomically (putTMVar finished ())
-  let wait =
-        atomically $
-          (Just <$> takeTMVar outcome)
-            `orElse` (interruptPending flag >> pure Nothing)
-            `orElse` ( takeTMVar finished
-                        >> pure (Just (Left "tool call terminated unexpectedly"))
-                     )
-  result <- restore wait `onException` killThread worker
-  case result of
-    Just value -> pure (Just value)
-    Nothing -> do
-      killThread worker
-      atomically (takeTMVar finished)
-      pure Nothing

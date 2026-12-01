@@ -15,6 +15,7 @@ module Hutian.Highlight
 import qualified Data.ByteString as BS
 import Data.Char (isControl)
 import Data.List (intercalate)
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import Data.Word (Word8)
 import qualified Hutian.Ansi as Ansi
@@ -56,15 +57,30 @@ highlightLines style language sourceLines = do
 formatOptions :: FormatOptions
 formatOptions = defaultFormatOpts {ansiColorLevel = ANSITrueColor}
 
+-- | Highlight one line or snippet. 'Nothing' means the language is unknown,
+-- tokenization failed, or the renderer produced an unexpected number of lines,
+-- so callers can fall back to their own styling.
+highlightOne :: Style -> String -> String -> Maybe String
+highlightOne _ _ "" = Nothing
+highlightOne style language text =
+  case highlightLines style language [text] of
+    Just [rendered] -> Just rendered
+    _ -> Nothing
+
+-- | Highlight a multi-line text and rejoin the rendered lines.
+highlightMultiline :: Style -> String -> String -> Maybe String
+highlightMultiline _ _ "" = Nothing
+highlightMultiline style language text =
+  case highlightLines style language (lines text) of
+    Just rendered | not (null rendered) -> Just (intercalate "\n" rendered)
+    _ -> Nothing
+
 -- | Highlight one shell command row. The visible text is preserved; only ANSI
 -- styles are added. Control characters are neutralized so pasted escape
 -- sequences cannot reach the terminal.
 highlightShellLine :: String -> String
-highlightShellLine "" = ""
 highlightShellLine line =
-  case highlightLines codeStyle "bash" [line] of
-    Just [rendered] -> rendered
-    _ -> sanitize line
+  fromMaybe (sanitize line) (highlightOne codeStyle "bash" line)
 
 -- | Darken every colour in a Skylighting style. The Markdown renderer uses the
 -- same factor for dim thinking output.
@@ -96,18 +112,15 @@ dimSkylightingColour factor (RGB red green blue) =
 -- output. The text is returned unchanged apart from ANSI styles.
 highlightJsonText :: String -> String
 highlightJsonText text =
-  case highlightLines (dimCodeStyle Ansi.dimFactor codeStyle) "json" (lines text) of
-    Just rendered | not (null rendered) -> intercalate "\n" rendered
-    _ -> sanitizeOutput text
+  fromMaybe
+    (sanitizeOutput text)
+    (highlightMultiline (dimCodeStyle Ansi.dimFactor codeStyle) "json" text)
 
 -- | Highlight one LaTeX source snippet. The text is returned unchanged apart
 -- from ANSI styles; 'Nothing' means the snippet could not be tokenized, so the
 -- caller can fall back to its own styling.
 highlightLatexText :: Style -> String -> Maybe String
-highlightLatexText style text =
-  case highlightLines style "latex" [text] of
-    Just [rendered] -> Just rendered
-    _ -> Nothing
+highlightLatexText style = highlightOne style "latex"
 
 -- | Replace control characters except tabs with spaces so terminal escape
 -- sequences cannot leak through.

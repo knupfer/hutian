@@ -16,14 +16,11 @@ module Hutian.Markdown
   ) where
 
 import Data.Char
-  ( GeneralCategory (..)
-  , generalCategory
-  , isDigit
+  ( isDigit
   , isSpace
   )
 import Data.List
   ( dropWhileEnd
-  , elemIndex
   , intercalate
   , isPrefixOf
   , transpose
@@ -31,6 +28,12 @@ import Data.List
 import Data.Maybe (isNothing)
 import qualified Data.Text as Text
 import qualified Hutian.Ansi as Ansi
+import Hutian.Fence
+  ( Fence
+  , fenceStart
+  , headingLevel
+  , isFenceClose
+  )
 import Hutian.Highlight
   ( codeStyle
   , dimCodeStyle
@@ -39,11 +42,10 @@ import Hutian.Highlight
   , sanitize
   , sanitizeChar
   )
+import Hutian.Width (charDisplayWidth, displayWidth)
 
 data MarkdownState = MarkdownState
-  { markdownFence :: Maybe Fence
-  , markdownFenceLanguage :: String
-  , markdownFenceLines :: [String]
+  { markdownFence :: Maybe FenceBuffer
   , markdownPartial :: String
   -- | How the incomplete line was rendered before this chunk. Once a line is
   -- committed to a block role, later chunks continue in the same role.
@@ -52,9 +54,12 @@ data MarkdownState = MarkdownState
   , markdownWidth :: Int
   }
 
-data Fence = Fence
-  { fenceCharacter :: Char
-  , fenceLength :: Int
+-- | An open fenced code block. The marker and language are only meaningful
+-- while the block is open, so they live with the buffered lines.
+data FenceBuffer = FenceBuffer
+  { fenceMarker :: Fence
+  , fenceLanguage :: String
+  , fenceLines :: [String]
   }
 
 -- | The width used by the pure Markdown renderer when no terminal width is
@@ -70,8 +75,6 @@ initialMarkdownStateWithWidth :: Int -> MarkdownState
 initialMarkdownStateWithWidth width =
   MarkdownState
     { markdownFence = Nothing
-    , markdownFenceLanguage = ""
-    , markdownFenceLines = []
     , markdownPartial = ""
     , markdownLineStream = Nothing
     , markdownTable = Nothing
@@ -418,15 +421,18 @@ splitCompleteLines input =
 renderLine :: MarkdownContext -> MarkdownState -> String -> (MarkdownState, [String])
 renderLine context state line =
   case markdownFence state of
-    Just fence
-      | isFenceClose fence line ->
+    Just buffer
+      | isFenceClose (fenceMarker buffer) line ->
           let (next, codeLines) = flushFence context state
            in ( next
               , codeLines
                   ++ [renderOutput (contextBase context) (renderFenceMarker context line)]
               )
       | otherwise ->
-          ( state { markdownFenceLines = line : markdownFenceLines state }
+          ( state
+              { markdownFence =
+                  Just buffer {fenceLines = line : fenceLines buffer}
+              }
           , []
           )
     Nothing -> renderOutsideFence context state line
@@ -450,9 +456,7 @@ renderOutsideFence context state line =
       case classifyLine line of
         FenceLine fence language ->
           ( state
-              { markdownFence = Just fence
-              , markdownFenceLanguage = language
-              , markdownFenceLines = []
+              { markdownFence = Just (FenceBuffer fence language [])
               }
           , [renderOutput (contextBase context) (renderFenceMarker context line)]
           )
@@ -486,14 +490,11 @@ flushFence :: MarkdownContext -> MarkdownState -> (MarkdownState, [String])
 flushFence context state =
   case markdownFence state of
     Nothing -> (state, [])
-    Just _ ->
-      let codeLines = reverse (markdownFenceLines state)
-          renderedLines = highlightCode (contextColours context) (markdownFenceLanguage state) codeLines
-       in ( state
-              { markdownFence = Nothing
-              , markdownFenceLanguage = ""
-              , markdownFenceLines = []
-              }
+    Just buffer ->
+      let codeLines = reverse (fenceLines buffer)
+          renderedLines =
+            highlightCode (contextColours context) (fenceLanguage buffer) codeLines
+       in ( state {markdownFence = Nothing}
           , map (renderOutput (contextBase context)) renderedLines
           )
 
@@ -550,16 +551,6 @@ renderFenceMarker context line =
     ++ sanitize line
     ++ Ansi.styleCode Ansi.normalIntensity
     ++ restoreForeground (contextBase context)
-
-headingLevel :: String -> Maybe Int
-headingLevel line =
-  case dropWhile (== ' ') line of
-    hashes@('#' : _) ->
-      let (headingHashes, rest) = span (== '#') hashes
-       in if spaceFollows rest
-            then Just (min 6 (length headingHashes))
-            else Nothing
-    _ -> Nothing
 
 isHorizontalRule :: String -> Bool
 isHorizontalRule line =
@@ -875,8 +866,10 @@ tableWidths width table
     columns = transpose (tableHeaderCells table : tableRows table)
     naturalWidths =
       map
-        (max minTableColumnWidth . maximum . map (displayWidth . tableCellText))
+        (max minTableColumnWidth . widestColumn)
         columns
+    widestColumn =
+      foldr (max . displayWidth . tableCellText) 0
 
 minTableColumnWidth :: Int
 minTableColumnWidth = 3
@@ -890,16 +883,26 @@ fitWidths available widths =
     shrink total current
       | total <= available = current
       | otherwise =
-          case maximum current of
-            widest
+          case widestIndex current of
+            Just (widest, index)
               | widest > minTableColumnWidth ->
-                  case elemIndex widest current of
-                    Just index -> shrink (total - 1) (decrementAt index current)
-                    Nothing -> current
-              | otherwise -> current
-    decrementAt index values =
-      take index values
-        ++ (values !! index - 1) : drop (index + 1) values
+                  shrink (total - 1) (decrementAt index current)
+            _ -> current
+    decrementAt index =
+      zipWith
+        (\position value -> if position == index then value - 1 else value)
+        [0 :: Int ..]
+
+-- | The widest column and its index. 'Nothing' for an empty list, so the shrink
+-- loop cannot fail on a missing maximum.
+widestIndex :: [Int] -> Maybe (Int, Int)
+widestIndex = go 0 Nothing
+  where
+    go _ best [] = best
+    go index best (value : rest) =
+      case best of
+        Just (widest, _) | widest >= value -> go (index + 1) best rest
+        _ -> go (index + 1) (Just (value, index)) rest
 
 wrapCell :: Int -> String -> [String]
 wrapCell width text
@@ -923,90 +926,8 @@ wrapCell width text
                     (used + characterWidth)
                     rest
 
-displayWidth :: String -> Int
-displayWidth = sum . map charDisplayWidth
-
-charDisplayWidth :: Char -> Int
-charDisplayWidth character
-  | isZeroWidthCharacter character = 0
-  | isWideCharacter character = 2
-  | otherwise = 1
-
-isZeroWidthCharacter :: Char -> Bool
-isZeroWidthCharacter character =
-  generalCategory character `elem` combiningCategories
-    || any (inRange code) zeroWidthRanges
-  where
-    code = fromEnum character
-    combiningCategories =
-      [NonSpacingMark, EnclosingMark, SpacingCombiningMark, Format]
-
-zeroWidthRanges :: [(Int, Int)]
-zeroWidthRanges =
-  [ (0xFE00, 0xFE0F) -- variation selectors
-  , (0xE0100, 0xE01EF) -- variation selectors supplement
-  , (0x1F3FB, 0x1F3FF) -- emoji skin-tone modifiers
-  ]
-
--- | East Asian wide and fullwidth ranges, plus emoji. Regional indicators are
--- left narrow because a flag is two of them and should occupy two cells.
-isWideCharacter :: Char -> Bool
-isWideCharacter character =
-  any (inRange code) wideRanges
-    && not (inRange code (0x1F1E6, 0x1F1FF))
-  where
-    code = fromEnum character
-
-wideRanges :: [(Int, Int)]
-wideRanges =
-  [ (0x1100, 0x115F) -- Hangul Jamo
-  , (0x2329, 0x232A) -- angle brackets
-  , (0x2E80, 0xA4CF) -- CJK radicals through Yi
-  , (0xAC00, 0xD7A3) -- Hangul syllables
-  , (0xF900, 0xFAFF) -- CJK compatibility ideographs
-  , (0xFE10, 0xFE19) -- vertical forms
-  , (0xFE30, 0xFE6F) -- CJK compatibility forms
-  , (0xFF00, 0xFF60) -- fullwidth forms
-  , (0xFFE0, 0xFFE6) -- fullwidth signs
-  , (0x16FE0, 0x18AFF) -- Tangut and Khitan
-  , (0x1B000, 0x1B2FF) -- Kana supplement
-  , (0x1F000, 0x1FAFF) -- emoji and enclosed ideographs
-  , (0x20000, 0x3FFFD) -- CJK extensions
-  ]
-
-inRange :: Int -> (Int, Int) -> Bool
-inRange code (low, high) = code >= low && code <= high
-
 trim :: String -> String
 trim = dropWhile isSpace . dropWhileEnd isSpace
-
-fenceStart :: String -> Maybe (Fence, String)
-fenceStart line =
-  case dropWhile (== ' ') line of
-    character : _
-      | character == '`' || character == '~' ->
-          let (run, afterRun) = span (== character) (dropWhile (== ' ') line)
-              language =
-                normalizeLanguage
-                  (takeWhile (not . isSpace) (dropWhile isSpace afterRun))
-           in if length run >= 3
-                then Just (Fence character (length run), language)
-                else Nothing
-    _ -> Nothing
-
-normalizeLanguage :: String -> String
-normalizeLanguage value =
-  let inner =
-        case value of
-          '{' : rest -> takeWhile (/= '}') rest
-          _ -> value
-      firstWord = takeWhile (not . isSpace) inner
-   in dropWhile (== '.') firstWord
-
-isFenceClose :: Fence -> String -> Bool
-isFenceClose fence line =
-  let (run, rest) = span (== fenceCharacter fence) (dropWhile (== ' ') line)
-   in length run >= fenceLength fence && all isSpace rest
 
 highlightCode :: MarkdownColours -> String -> [String] -> [String]
 highlightCode _ _ [] = []

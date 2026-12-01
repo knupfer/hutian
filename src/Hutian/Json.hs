@@ -4,9 +4,13 @@ module Hutian.Json
   ( jsonInt
   , jsonText
   , objectField
+  , lookupField
   , textField
   , stringField
   , lookupTextField
+  , lookupObject
+  , lookupArray
+  , lookupBoolField
   , objectArray
   , lookupObjectArray
   , decodeUtf8Lenient
@@ -18,6 +22,7 @@ import qualified Data.Aeson.Key as AesonKey
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
@@ -41,15 +46,41 @@ jsonInt value =
 jsonText :: Value -> String
 jsonText = decodeUtf8Lenient . BL.toStrict . encode
 
+-- | Look up a field of a JSON object by key map.
+lookupField :: Text.Text -> KeyMap.KeyMap Value -> Maybe Value
+lookupField key = KeyMap.lookup (AesonKey.fromText key)
+
 -- | Look up a field of a JSON object.
 objectField :: Text.Text -> Value -> Maybe Value
-objectField key (Object fields) = KeyMap.lookup (AesonKey.fromText key) fields
+objectField key (Object fields) = lookupField key fields
 objectField _ _ = Nothing
+
+-- | An object field of a JSON object.
+lookupObject :: Text.Text -> KeyMap.KeyMap Value -> Maybe (KeyMap.KeyMap Value)
+lookupObject key fields =
+  case lookupField key fields of
+    Just (Object nested) -> Just nested
+    _ -> Nothing
+
+-- | The elements of an array field, or 'Nothing' when the field is absent or
+-- not an array.
+lookupArray :: Text.Text -> KeyMap.KeyMap Value -> Maybe [Value]
+lookupArray key fields =
+  case lookupField key fields of
+    Just (Array items) -> Just (Vector.toList items)
+    _ -> Nothing
+
+-- | A boolean field, defaulting to 'False' when it is absent or not a boolean.
+lookupBoolField :: Text.Text -> KeyMap.KeyMap Value -> Bool
+lookupBoolField key fields =
+  case lookupField key fields of
+    Just (Bool flag) -> flag
+    _ -> False
 
 -- | A string field of a JSON object, decoded as text.
 lookupTextField :: Text.Text -> KeyMap.KeyMap Value -> Maybe Text.Text
 lookupTextField key fields =
-  case KeyMap.lookup (AesonKey.fromText key) fields of
+  case lookupField key fields of
     Just (String text) -> Just text
     _ -> Nothing
 
@@ -65,9 +96,7 @@ stringField key = fmap Text.unpack . textField key
 -- | The object elements of an array field of a JSON object.
 lookupObjectArray :: Text.Text -> KeyMap.KeyMap Value -> [KeyMap.KeyMap Value]
 lookupObjectArray key fields =
-  case KeyMap.lookup (AesonKey.fromText key) fields of
-    Just (Array items) -> [item | Object item <- Vector.toList items]
-    _ -> []
+  [item | Object item <- fromMaybe [] (lookupArray key fields)]
 
 -- | The object elements of an array field of a JSON value.
 objectArray :: Text.Text -> Value -> [KeyMap.KeyMap Value]

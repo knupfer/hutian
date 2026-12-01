@@ -55,6 +55,7 @@ import qualified Data.List.NonEmpty as NonEmpty
 import Data.Maybe (fromMaybe)
 import Hutian.Completion (Completion (..), CompletionKind (..), chooseCompletion)
 import Hutian.Key (Key (..))
+import Hutian.Width (displayWidth, takeWidth)
 
 {-@ type Pos = {v:Int | v > 0} @-}
 
@@ -454,12 +455,18 @@ cursorPosition width prefix prompt =
   let width' = layoutWidth width
       (prefixRows, inline) = splitPrefix prefix
       starts = lineStarts width' (renderedLines prefix prompt)
-      column = firstLineOffset inline + unColumn (promptColumn prompt)
-      start = fromMaybe 0 (atMay starts (unRow (promptRow prompt) + length prefixRows))
+      column =
+        firstLineOffset inline
+          + displayWidth
+            (take (unColumn (promptColumn prompt)) (currentLine prompt))
+      start =
+        fromMaybe
+          0
+          (atMay starts (unRow (promptRow prompt) + length prefixRows))
    in (start + column `div` width', column `mod` width')
   where
     firstLineOffset inline
-      | unRow (promptRow prompt) == 0 = length inline
+      | unRow (promptRow prompt) == 0 = displayWidth inline
       | otherwise = 0
 
 -- | Split a prompt prefix into rows that sit above the input and the part that
@@ -484,27 +491,22 @@ lineStarts width = scanl (+) 0 . map (length . wrapLine (layoutWidth width))
 
 {-@ wrapLine :: width:Int -> line:String ->
       {v:[String] | len v > 0
-                  && len (head v) <= len line
-                  && (width > 0 => len (head v) <= width)
-                  && (len line > 0 => len (head v) > 0)
                   && (len line == 0 => len (head v) == 0)} @-}
 wrapLine :: Int -> String -> [String]
 wrapLine width line
   | null line = [""]
   | otherwise = wrapChunks (layoutWidth width) line
 
--- | The chunks of a non-empty line. Kept separate from 'wrapLine' so the
--- refinement about the first chunk has a non-empty list to talk about.
+-- | The chunks of a non-empty line. Each chunk holds as many whole characters
+-- as fit in the given number of terminal cells; wide characters count as two
+-- cells and combining marks as none. A character is never split.
 {-@ wrapChunks :: width:Int -> rest:String ->
       {v:[String] | (len rest == 0 => len v == 0)
-                  && (len rest > 0 => len v > 0)
-                  && (len rest > 0 => len (head v) <= len rest)
-                  && (width > 0 && len rest > 0 => len (head v) <= width)
-                  && (width > 0 && len rest > 0 => len (head v) > 0)} @-}
+                  && (len rest > 0 => len v > 0)} @-}
 wrapChunks :: Int -> String -> [String]
 wrapChunks _ [] = []
 wrapChunks width' rest =
-  let (chunk, remainder) = splitAt width' rest
+  let (chunk, remainder) = takeWidth width' rest
    in chunk : wrapChunks width' remainder
 
 completionTarget :: Prompt -> (Int, String)

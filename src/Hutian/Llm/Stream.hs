@@ -29,7 +29,7 @@ module Hutian.Llm.Stream
   ) where
 
 import Control.Applicative ((<|>))
-import Data.Aeson (Value (..))
+import Data.Aeson (Value (Null, Object, String))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
@@ -42,6 +42,9 @@ import Hutian.Conversation (ToolCall (..))
 import Hutian.Json
   ( decodeUtf8LenientText
   , jsonInt
+  , lookupBoolField
+  , lookupField
+  , lookupObject
   , lookupObjectArray
   , lookupTextField
   )
@@ -183,7 +186,7 @@ extractReasoning value =
 
 extractError :: KeyMap.KeyMap Value -> Maybe Text.Text
 extractError value =
-  case KeyMap.lookup "error" value of
+  case lookupField "error" value of
     Just (String message) -> Just message
     Just (Object nested) ->
       lookupTextField "message" nested
@@ -213,15 +216,13 @@ toolCallObjects = lookupObjectArray "tool_calls"
 
 lookupIndex :: KeyMap.KeyMap Value -> Maybe Int
 lookupIndex fields = do
-  value <- KeyMap.lookup "index" fields
+  value <- lookupField "index" fields
   index <- jsonInt value
   if index >= 0 then Just index else Nothing
 
 lookupFunctionString :: Text.Text -> KeyMap.KeyMap Value -> Maybe Text.Text
 lookupFunctionString key fields =
-  case KeyMap.lookup "function" fields of
-    Just (Object function) -> lookupTextField key function
-    _ -> Nothing
+  lookupObject "function" fields >>= lookupTextField key
 
 -- | Merge streamed tool-call fragments by their index. A sparse or
 -- out-of-order index must not create placeholder calls or shift later ones,
@@ -253,12 +254,10 @@ preferText current (Just text)
 
 isStop :: KeyMap.KeyMap Value -> Bool
 isStop value =
-  case KeyMap.lookup "stop" value of
-    Just (Bool True) -> True
-    _ -> any choiceFinished (choices value)
+  lookupBoolField "stop" value || any choiceFinished (choices value)
   where
     choiceFinished choice =
-      case KeyMap.lookup "finish_reason" choice of
+      case lookupField "finish_reason" choice of
         Nothing -> False
         Just Null -> False
         Just _ -> True
@@ -269,12 +268,7 @@ choices = lookupObjectArray "choices"
 
 -- | The non-empty delta objects of a streaming response.
 deltas :: KeyMap.KeyMap Value -> [KeyMap.KeyMap Value]
-deltas = mapMaybe delta . choices
-  where
-    delta choice =
-      case KeyMap.lookup "delta" choice of
-        Just (Object fields) -> Just fields
-        _ -> Nothing
+deltas = mapMaybe (lookupObject "delta") . choices
 
 firstString :: [Text.Text] -> KeyMap.KeyMap Value -> Maybe Text.Text
 firstString keys fields = listToMaybe (mapMaybe (`lookupTextField` fields) keys)

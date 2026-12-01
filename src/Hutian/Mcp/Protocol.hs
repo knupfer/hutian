@@ -24,19 +24,25 @@ module Hutian.Mcp.Protocol
   ) where
 
 import Data.Aeson
-  ( Value (..)
+  ( Value (Object, String)
   , object
   , (.=)
   )
 import qualified Data.Aeson as Aeson
-import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isAlphaNum, isAscii, isSpace)
 import Data.List (intercalate)
 import qualified Data.Text as Text
-import qualified Data.Vector as Vector
-import Hutian.Json (jsonInt, lookupTextField, textField)
+import Hutian.Json
+  ( jsonInt
+  , lookupArray
+  , lookupBoolField
+  , lookupField
+  , lookupObject
+  , lookupTextField
+  , textField
+  )
 import Hutian.Tool.Catalog (McpTool (..))
 
 -- | The protocol revision used for Streamable HTTP servers.
@@ -151,7 +157,7 @@ parseJsonRpcResult :: Int -> Value -> Either McpError Value
 parseJsonRpcResult expected value =
   case value of
     Object fields ->
-      case KeyMap.lookup "error" fields of
+      case lookupField "error" fields of
         Just errorValue ->
           Left (McpProtocolError ("MCP error: " ++ errorText errorValue))
         Nothing ->
@@ -161,7 +167,7 @@ parseJsonRpcResult expected value =
               | actual /= expected ->
                   protocolError "MCP response id did not match"
               | otherwise ->
-                  case KeyMap.lookup "result" fields of
+                  case lookupField "result" fields of
                     Just result -> Right result
                     Nothing ->
                       protocolError "MCP response is missing a result"
@@ -178,7 +184,7 @@ selectJsonRpcResponse expected = go
 
 responseId :: Value -> Maybe Int
 responseId (Object fields) =
-  KeyMap.lookup "id" fields >>= jsonInt
+  lookupField "id" fields >>= jsonInt
 responseId _ = Nothing
 
 errorText :: Value -> String
@@ -196,16 +202,16 @@ parseTools :: Value -> Either McpError [McpTool]
 parseTools value =
   case value of
     Object fields ->
-      case KeyMap.lookup "tools" fields of
-        Just (Array tools) -> traverse parseTool (Vector.toList tools)
-        _ -> protocolError "MCP tools/list result is missing tools"
+      case lookupArray "tools" fields of
+        Just tools -> traverse parseTool tools
+        Nothing -> protocolError "MCP tools/list result is missing tools"
     _ -> protocolError "MCP tools/list result is not an object"
 
 -- | The name checks stay explicit so each malformed shape keeps its own
 -- message; the remaining fields use the 'FromJSON' instance.
 parseTool :: Value -> Either McpError McpTool
 parseTool tool@(Object fields) =
-  case KeyMap.lookup "name" fields of
+  case lookupField "name" fields of
     Nothing -> protocolError "MCP tool is missing a name"
     Just (String name)
       | Text.null name -> protocolError "MCP tool name is empty"
@@ -222,31 +228,26 @@ mcpToolResultText value =
   case value of
     Object fields -> do
       let content =
-            case KeyMap.lookup "content" fields of
-              Just (Array items) -> map contentText (Vector.toList items)
-              _ -> []
+            maybe [] (map contentText) (lookupArray "content" fields)
           structured =
-            maybe "" show (KeyMap.lookup "structuredContent" fields)
+            maybe "" show (lookupField "structuredContent" fields)
           text
             | null content = structured
             | otherwise = intercalate "\n" content
-          isError =
-            case KeyMap.lookup "isError" fields of
-              Just (Bool flag) -> flag
-              _ -> False
+          isError = lookupBoolField "isError" fields
       pure (if isError then "MCP tool error: " ++ text else text)
     _ -> protocolError "MCP tool result is not an object"
 
 contentText :: Value -> String
 contentText (Object fields) =
-  case KeyMap.lookup "type" fields of
-    Just (String "text") -> maybe "" Text.unpack (lookupTextField "text" fields)
-    Just (String "resource") ->
-      case KeyMap.lookup "resource" fields of
-        Just resource@(Object _) ->
-          maybe (show resource) Text.unpack (textField "text" resource)
+  case lookupTextField "type" fields of
+    Just "text" -> maybe "" Text.unpack (lookupTextField "text" fields)
+    Just "resource" ->
+      case lookupObject "resource" fields of
+        Just resource ->
+          maybe (show (Object fields)) Text.unpack (textField "text" (Object resource))
         _ -> show (Object fields)
-    Just (String contentType) ->
+    Just contentType ->
       "[MCP " ++ Text.unpack contentType ++ " content]"
     _ -> show (Object fields)
 contentText value = show value

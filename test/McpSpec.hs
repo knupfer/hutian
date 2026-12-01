@@ -16,7 +16,6 @@ import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef,
 import Data.List (isInfixOf, nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
-import Hutian.Context (TurnContext (..))
 import Hutian.Conversation
   ( ConversationEntry (..)
   , ToolCall (..)
@@ -32,7 +31,6 @@ import Hutian.Mcp
   )
 import Hutian.Output (interactiveOutput, silentOutput)
 import Hutian.Policy (ToolPolicy (..))
-import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Catalog
   ( McpServer (..)
   , mcpSessionIdFromString
@@ -48,8 +46,7 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
-import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
-import Hutian.Verbosity (Verbosity (..))
+import Hutian.Verbosity (Verbosity (VerbosityNormal))
 import Network.Socket
   ( Family (AF_INET)
   , SockAddr (SockAddrInet)
@@ -69,7 +66,12 @@ import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Test.Tasty
 import Test.Tasty.HUnit
-import TestSupport (stripAnsi, withPseudoTerminalOutput, withTemporaryDirectory)
+import TestSupport
+  ( stripAnsi
+  , testToolRuntime
+  , withPseudoTerminalOutput
+  , withTemporaryDirectory
+  )
 import Text.Read (readMaybe)
 
 tests :: TestTree
@@ -213,21 +215,11 @@ tests =
                       }
               discovered <- discoverMcpServers (\_ -> pure ()) [server]
               received <- newIORef Nothing
-              mcpSessions <- newMcpSessionCache
+              base <- testToolRuntime directory jobs Nothing interactiveOutput
               withPseudoTerminalOutput $ \readOutput -> do
                 let runtime =
-                      ToolRuntime
-                        { toolRuntimeJobs = jobs
-                        , toolRuntimeWorkingDirectory = directory
-                        , toolRuntimeContext = MainContext
-                        , toolRuntimeVerbosity = VerbosityNormal
-                        , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
-                        , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
-                        , toolRuntimeInterrupt = Nothing
-                        , toolRuntimeOutput = interactiveOutput
-                        , toolRuntimeMcpSessions = mcpSessions
-                        , toolRuntimeTranscript = Nothing
-                        , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
+                      base
+                        { toolRuntimeVerbosity = VerbosityNormal
                         , toolRuntimeHandler =
                             \_ _ _ _ raw -> do
                               writeIORef received (Just raw)
@@ -285,23 +277,8 @@ tests =
               writeIORef maxActive 0
               withTemporaryDirectory "hutian-mcp-concurrent" $ \directory ->
                 withJobRuntime directory directory $ \jobs -> do
-                  mcpSessions <- newMcpSessionCache
-                  let runtime =
-                        ToolRuntime
-                          { toolRuntimeJobs = jobs
-                          , toolRuntimeWorkingDirectory = directory
-                          , toolRuntimeContext = MainContext
-                          , toolRuntimeVerbosity = VerbosityHigh
-                          , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
-                          , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
-                          , toolRuntimeInterrupt = Nothing
-                          , toolRuntimeOutput = silentOutput
-                          , toolRuntimeMcpSessions = mcpSessions
-                          , toolRuntimeTranscript = Nothing
-                          , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
-                          , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
-                          }
-                      catalog =
+                  runtime <- testToolRuntime directory jobs Nothing silentOutput
+                  let catalog =
                         withMcpServers
                           discovered
                           (toolCatalog (defaultToolConfig {toolMcp = [server]}))

@@ -70,6 +70,7 @@ import Hutian.Tool.Config
   , SubagentConfig (..)
   , ToolConfig (..)
   )
+import Hutian.Tool.Error (toolError)
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
 import Hutian.Transcript (TranscriptEvent (..))
 import Hutian.Transcript.Recorder
@@ -344,7 +345,7 @@ runAgent env output parent presentation agentName agent prompt = do
       runtime
       emptyConversation
       prompt
-  pure (finalAnswer "tool error: the subagent returned no answer" finalResult)
+  pure (finalAnswer (toolError "the subagent returned no answer") finalResult)
 
 -- | The output sink for one runtime, so the initial request and every
 -- continuation use the same palette and verbosity. The presentation event is

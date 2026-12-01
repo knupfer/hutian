@@ -36,15 +36,14 @@ import Hutian.Jobs
   , maxJobWaitSeconds
   , waitSeconds
   )
-import Hutian.Jobs.Runtime (JobRuntime, withJobRuntime)
+import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Json (jsonText)
-import Hutian.Mcp (newMcpSessionCache)
 import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
 import Hutian.Context (TurnContext (..))
 import Hutian.Interrupt (newInterruptFlag, setInterrupt)
 import Hutian.Render (ToolApproval (..))
 import Hutian.Policy (ToolPolicy (..))
-import Hutian.Shell (capturedOutputText, defaultShellTimeoutSeconds)
+import Hutian.Shell (capturedOutputText)
 import Hutian.Tool
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -62,15 +61,20 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCalls, runToolCallsWith)
-import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
-import Hutian.Transcript.Recorder (Transcript, closeTranscript, openTranscript)
+import Hutian.Transcript.Recorder (closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
-import TestSupport (stripAnsi, testJobId, withPseudoTerminalOutput, withTemporaryDirectory)
+import TestSupport
+  ( stripAnsi
+  , testJobId
+  , testToolRuntime
+  , withPseudoTerminalOutput
+  , withTemporaryDirectory
+  )
 
 tests :: TestTree
 tests =
@@ -317,7 +321,7 @@ tests =
     , testCase "a large shell result is capped and saved" $
         withTemporaryDirectory "hutian-tool-capped" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
-            base <- testRuntime directory jobs Nothing silentOutput
+            base <- testToolRuntime directory jobs Nothing silentOutput
             let runtime = base {toolRuntimeMaxToolResultBytes = 128}
             (_, conversation) <-
               runToolCallsWith
@@ -350,7 +354,7 @@ tests =
         withTemporaryDirectory "hutian-tool-interrupt" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             flag <- newInterruptFlag
-            base <- testRuntime directory jobs Nothing silentOutput
+            base <- testToolRuntime directory jobs Nothing silentOutput
             let runtime =
                   base
                     { toolRuntimeInterrupt = Just flag
@@ -376,7 +380,7 @@ tests =
         withTemporaryDirectory "hutian-tool-quiet" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
             withPseudoTerminalOutput $ \readOutput -> do
-              runtime <- testRuntime directory jobs Nothing silentOutput
+              runtime <- testToolRuntime directory jobs Nothing silentOutput
               _ <-
                 runToolCallsWith
                   runtime
@@ -389,7 +393,7 @@ tests =
         withTemporaryDirectory "hutian-verbosity" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
             withPseudoTerminalOutput $ \readOutput -> do
-              baseRuntime <- testRuntime directory jobs Nothing interactiveOutput
+              baseRuntime <- testToolRuntime directory jobs Nothing interactiveOutput
               let runtime =
                     baseRuntime
                       { toolRuntimeVerbosity = VerbosityNormal
@@ -413,7 +417,7 @@ tests =
         withTemporaryDirectory "hutian-transcript-tool" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
             transcript <- openTranscript (directory </> "session")
-            runtime <- testRuntime directory jobs (Just transcript) silentOutput
+            runtime <- testToolRuntime directory jobs (Just transcript) silentOutput
             _ <-
               runToolCallsWith
                 runtime
@@ -459,7 +463,7 @@ tests =
                     { outputConfirmToolCommand = \_ _ _ -> pure ToolAborted
                     , outputConfirmApproval = pure ToolAborted
                     }
-            runtime <- testRuntime directory jobs (Just transcript) abortedOutput
+            runtime <- testToolRuntime directory jobs (Just transcript) abortedOutput
             _ <-
               runToolCallsWith
                 runtime
@@ -507,7 +511,7 @@ tests =
           withJobRuntime directory directory $ \jobs -> do
             started <- newMVar (0 :: Int)
             gate <- newEmptyMVar
-            runtime <- testRuntime directory jobs Nothing silentOutput
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
             let concurrentRuntime =
                   runtime
                     { toolRuntimeSubagent = \_ _ prompt -> do
@@ -551,7 +555,7 @@ tests =
                 catalog =
                   toolCatalog
                     (defaultToolConfig {toolSubagent = [cheapAgent]})
-            runtime <- testRuntime directory jobs Nothing output
+            runtime <- testToolRuntime directory jobs Nothing output
             let askingRuntime =
                   runtime
                     { toolRuntimeSubagent = \subOutput _ prompt -> do
@@ -572,7 +576,7 @@ tests =
     , testCase "same-turn results keep the request order" $
         withTemporaryDirectory "hutian-batch-order" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
-            runtime <- testRuntime directory jobs Nothing silentOutput
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
             (status, conversation) <-
               runToolCallsWith
                 runtime
@@ -588,7 +592,7 @@ tests =
           withJobRuntime directory directory $ \jobs -> do
             events <- newIORef ([] :: [String])
             runtime <-
-              testRuntime
+              testToolRuntime
                 directory
                 jobs
                 Nothing
@@ -625,7 +629,7 @@ tests =
                 catalog =
                   toolCatalog
                     (defaultToolConfig {toolSubagent = [cheapAgent]})
-            baseRuntime <- testRuntime directory jobs Nothing output
+            baseRuntime <- testToolRuntime directory jobs Nothing output
             let runtime =
                   baseRuntime
                     { toolRuntimeSubagent = \subOutput _ _ -> do
@@ -667,7 +671,7 @@ tests =
                         , toolSubagent = [cheapAgent]
                         }
                     )
-            baseRuntime <- testRuntime directory jobs Nothing output
+            baseRuntime <- testToolRuntime directory jobs Nothing output
             let runtime =
                   baseRuntime
                     { toolRuntimeSubagent = \_ _ prompt -> do
@@ -697,7 +701,7 @@ tests =
           withJobRuntime directory directory $ \jobs -> do
             events <- newIORef ([] :: [String])
             runtime <-
-              testRuntime
+              testToolRuntime
                 directory
                 jobs
                 Nothing
@@ -750,7 +754,7 @@ tests =
                 catalog =
                   toolCatalog
                     (defaultToolConfig {toolShell = ToolAsk})
-            runtime <- testRuntime directory jobs Nothing output
+            runtime <- testToolRuntime directory jobs Nothing output
             (status, conversation) <-
               runToolCallsWith
                 runtime
@@ -778,7 +782,7 @@ tests =
           withJobRuntime directory directory $ \jobs -> do
             events <- newIORef ([] :: [String])
             runtime <-
-              testRuntime
+              testToolRuntime
                 directory
                 jobs
                 Nothing
@@ -817,7 +821,7 @@ tests =
             let catalog =
                   toolCatalog
                     (defaultToolConfig {toolShell = ToolAllow})
-            runtime <- testRuntime directory jobs (Just transcript) silentOutput
+            runtime <- testToolRuntime directory jobs (Just transcript) silentOutput
             _ <-
               runToolCallsWith
                 runtime
@@ -839,7 +843,7 @@ tests =
     , testCase "one failing call does not discard the others" $
         withTemporaryDirectory "hutian-batch-exception" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
-            runtime <- testRuntime directory jobs Nothing silentOutput
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
             let exceptionRuntime =
                   runtime
                     { toolRuntimeSubagent = \_ _ prompt ->
@@ -864,7 +868,7 @@ tests =
     , testCase "a refused call does not stop the others" $
         withTemporaryDirectory "hutian-batch-refuse" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
-            runtime <- testRuntime directory jobs Nothing silentOutput
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
             (status, conversation) <-
               runToolCallsWith
                 runtime
@@ -883,7 +887,7 @@ tests =
           withJobRuntime directory directory $ \jobs -> do
             events <- newIORef ([] :: [String])
             baseRuntime <-
-              testRuntime
+              testToolRuntime
                 directory
                 jobs
                 Nothing
@@ -967,25 +971,6 @@ assertComesBefore events earlier later = do
       assertFailure ("missing event " ++ show earlier ++ " in " ++ show seen)
     (_, Nothing) ->
       assertFailure ("missing event " ++ show later ++ " in " ++ show seen)
-
-testRuntime :: FilePath -> JobRuntime -> Maybe Transcript -> Output -> IO ToolRuntime
-testRuntime directory jobs transcript output = do
-  mcpSessions <- newMcpSessionCache
-  pure
-    ToolRuntime
-      { toolRuntimeJobs = jobs
-      , toolRuntimeWorkingDirectory = directory
-      , toolRuntimeContext = MainContext
-      , toolRuntimeVerbosity = VerbosityHigh
-      , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
-      , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
-      , toolRuntimeInterrupt = Nothing
-      , toolRuntimeOutput = output
-      , toolRuntimeMcpSessions = mcpSessions
-      , toolRuntimeTranscript = transcript
-      , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
-      , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
-      }
 
 shellCall :: ToolCall
 shellCall = shellCallWith "call-1" "ls -la"

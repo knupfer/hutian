@@ -45,6 +45,17 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- The prompt editor now measures text in terminal cells, sharing the display
+  width logic with Markdown tables. Wide characters such as CJK and emoji wrap
+  and move the cursor correctly, and combining marks stay with the character
+  they modify instead of overflowing the terminal.
+- Fenced code and ATX heading parsing moved into `Hutian.Fence` and is shared
+  with the transcript renderer, so both agree that a fence or heading is
+  indented by at most three spaces.
+- A failed tool call's `tool error: ` prefix is now produced by one helper
+  (`Hutian.Tool.Error`) instead of being repeated at every call site.
+- The interrupt race used by LLM requests and tool calls is one implementation
+  in `Hutian.Interrupt`.
 - Streamed replies now appear sooner: a heading streams once its level is
   settled, a blockquote and list item stream once their marker arrives, and
   prose resumes as soon as an inline construct such as `**bold**` closes

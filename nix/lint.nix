@@ -99,6 +99,7 @@ let
     "Prompt"
     "Relay/Protocol"
     "Tool"
+    "Width"
   ];
 
   liquid = mkCheck "hutian-liquid" [ liquidGhc pkgs.z3 ] ''

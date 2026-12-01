@@ -21,6 +21,7 @@ module Hutian.Conversation
 import Data.Char (isSpace)
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
+import Hutian.Tool.Error (toolError)
 
 type Conversation = [ConversationEntry]
 
@@ -122,7 +123,7 @@ abortToolCalls = go
       go (appendToolResult (toolCallId call) abortedToolMessage current) rest
 
 abortedToolMessage :: String
-abortedToolMessage = "tool error: the user aborted the LLM turn"
+abortedToolMessage = toolError "the user aborted the LLM turn"
 
 -- | Build the message list for an OpenAI-compatible chat request.
 {-@ requestMessages :: systemPrompt:String -> conversation:Conversation -> prompt:String ->
