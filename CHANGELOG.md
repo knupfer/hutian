@@ -61,6 +61,11 @@ All notable changes to Hutian are documented here. The format follows
   recurses into subagent and handler tools.
 - A successful MCP result handler now records its answer as a `tool.result`
   transcript event instead of leaving the tool request unpaired.
+- Tool presentation, approval, and denial text now come from one exhaustive
+  `ToolAction` descriptor, so adding an action cannot silently bypass an
+  approval prompt. The shell-only test compatibility helpers (`planTool`,
+  `runToolCalls`, `toolDefinitions`, `parseLlmSettings`, `runLlm`, and
+  `callMcpTool`) were removed.
 - Markdown thematic breaks now require one repeated marker character, so a
   mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
   `takeWidth` implementation instead of duplicating the width loop.

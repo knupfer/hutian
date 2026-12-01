@@ -60,7 +60,7 @@ import Hutian.Tool.Config
   , ToolConfig (..)
   , defaultToolConfig
   )
-import Hutian.Tool.Exec (ToolRuntime (..), runToolCalls, runToolCallsWith)
+import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
 import Hutian.Transcript.Recorder (closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory (doesFileExist)
@@ -81,113 +81,111 @@ tests =
   testGroup
     "tool"
     [ testCase "allowed policies run a valid shell command" $
-        planTool ToolAllow shellCall @?= PlanExecute RunNow (RunShell Foreground "ls -la")
+        planShell ToolAllow shellCall @?= PlanExecute RunNow (RunShell Foreground "ls -la")
     , testCase "ask policies request approval for a valid command" $
-        planTool ToolAsk shellCall @?= PlanExecute AskUser (RunShell Foreground "ls -la")
+        planShell ToolAsk shellCall @?= PlanExecute AskUser (RunShell Foreground "ls -la")
     , testCase "allowed policies start a background command" $
-        planTool ToolAllow backgroundCall
+        planShell ToolAllow backgroundCall
           @?= PlanExecute RunNow (RunShell Background "sleep 10")
     , testCase "ask policies request approval for a background command" $
-        planTool ToolAsk backgroundCall
+        planShell ToolAsk backgroundCall
           @?= PlanExecute AskUser (RunShell Background "sleep 10")
     , testCase "deny policies refuse every shell tool without reaching the shell" $ do
-        planTool ToolDeny shellCall
+        planShell ToolDeny shellCall
           @?= PlanRefuse "tool error: the model shell tools are disabled"
-        planTool ToolDeny backgroundCall
+        planShell ToolDeny backgroundCall
           @?= PlanRefuse "tool error: the model shell tools are disabled"
-        planTool ToolDeny jobsCall
-          @?= PlanRefuse "tool error: the model shell tools are disabled"
-        planTool ToolDeny (ToolCall "call-1" "other" "not-json")
+        planShell ToolDeny jobsCall
           @?= PlanRefuse "tool error: the model shell tools are disabled"
     , testCase "job reads run without approval and kill asks in ask mode" $ do
-        planTool ToolAsk jobsCall @?= PlanExecute RunNow ListJobs
-        planTool ToolAsk (jobOutputCall 2 "{\"job_id\":2}")
+        planShell ToolAsk jobsCall @?= PlanExecute RunNow ListJobs
+        planShell ToolAsk (jobOutputCall 2 "{\"job_id\":2}")
           @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) defaultJobOutputLines defaultJobWaitSeconds)
-        planTool ToolAsk (jobKillCall 3 "{\"job_id\":3}")
+        planShell ToolAsk (jobKillCall 3 "{\"job_id\":3}")
           @?= PlanExecute AskUser (KillJob (testJobId 3))
     , testCase "job output accepts an explicit line count" $
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"lines\":20}")
           @?= PlanExecute RunNow (ReadJobOutput (testJobId 2) (lineCount 20) defaultJobWaitSeconds)
     , testCase "job ids must be positive integers" $ do
-        planTool ToolAllow (jobOutputCall 0 "{\"job_id\":0}")
+        planShell ToolAllow (jobOutputCall 0 "{\"job_id\":0}")
           @?= PlanRefuse "tool error: job_id must be a positive integer"
-        planTool ToolAllow (jobKillCall 1 "{\"job_id\":-1}")
+        planShell ToolAllow (jobKillCall 1 "{\"job_id\":-1}")
           @?= PlanRefuse "tool error: job_id must be a positive integer"
-        planTool ToolAllow (jobKillCall 1 "{\"job_id\":\"1\"}")
+        planShell ToolAllow (jobKillCall 1 "{\"job_id\":\"1\"}")
           @?= PlanRefuse "tool error: job_id must be a positive integer"
     , testCase "a missing job id is refused" $
-        planTool ToolAllow (jobKillCall 1 "{}")
+        planShell ToolAllow (jobKillCall 1 "{}")
           @?= PlanRefuse "tool error: missing integer argument: job_id"
     , testCase "job output accepts an explicit wait" $ do
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":5}")
           @?= PlanExecute
             RunNow
             (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds 5))
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":-1}")
           @?= PlanExecute
             RunNow
             (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds 0))
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":99}")
           @?= PlanExecute
             RunNow
             (ReadJobOutput (testJobId 2) defaultJobOutputLines (waitSeconds maxJobWaitSeconds))
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 2 "{\"job_id\":2,\"wait_seconds\":\"5\"}")
           @?= PlanRefuse "tool error: wait_seconds must be an integer"
     , testCase "job output line counts are clamped" $ do
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 1 "{\"job_id\":1,\"lines\":0}")
           @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount 0) defaultJobWaitSeconds)
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 1 ("{\"job_id\":1,\"lines\":" ++ show (maxJobOutputLines + 1) ++ "}"))
           @?= PlanExecute RunNow (ReadJobOutput (testJobId 1) (lineCount maxJobOutputLines) defaultJobWaitSeconds)
     , testCase "a non-integer line count is refused" $
-        planTool
+        planShell
           ToolAllow
           (jobOutputCall 1 "{\"job_id\":1,\"lines\":\"10\"}")
           @?= PlanRefuse "tool error: lines must be an integer"
     , testCase "unknown tools are refused" $
-        planTool
+        planShell
           ToolAllow
           (ToolCall "call-1" "other" "{\"command\":\"ls\"}")
           @?= PlanRefuse "tool error: unknown tool: other"
     , testCase "malformed arguments are refused" $
-        planTool ToolAllow (ToolCall "call-1" "shell" "not-json")
+        planShell ToolAllow (ToolCall "call-1" "shell" "not-json")
           @?= PlanRefuse "tool error: tool arguments are not a JSON object"
     , testCase "a missing command argument is refused" $
-        planTool ToolAllow (ToolCall "call-1" "shell" "{}")
+        planShell ToolAllow (ToolCall "call-1" "shell" "{}")
           @?= PlanRefuse "tool error: missing string argument: command"
     , testCase "empty and whitespace-only commands are refused" $ do
-        planTool ToolAllow (ToolCall "call-1" "shell" "{\"command\":\"\"}")
+        planShell ToolAllow (ToolCall "call-1" "shell" "{\"command\":\"\"}")
           @?= PlanRefuse "tool error: the shell command is empty"
-        planTool ToolAllow (ToolCall "call-1" "shell" "{\"command\":\"  \\n\\t\"}")
+        planShell ToolAllow (ToolCall "call-1" "shell" "{\"command\":\"  \\n\\t\"}")
           @?= PlanRefuse "tool error: the shell command is empty"
     , testCase "empty background commands are refused" $
-        planTool ToolAllow (ToolCall "call-1" "shell_background" "{\"command\":\" \"}")
+        planShell ToolAllow (ToolCall "call-1" "shell_background" "{\"command\":\" \"}")
           @?= PlanRefuse "tool error: the shell command is empty"
     , testCase "command text is preserved exactly" $
-        planTool
+        planShell
           ToolAllow
           (ToolCall "call-1" "shell" "{\"command\":\"  printf 'hi'  \"}")
           @?= PlanExecute RunNow (RunShell Foreground "  printf 'hi'  ")
     , testCase "tool definitions describe every advertised tool" $
-        map toolNameOf toolDefinitions
+        map toolNameOf (toolDefinitionsFor (shellCatalog ToolAllow))
           @?= ["shell", "shell_background", "jobs", "job_output", "job_kill"]
     , testCase "the job output description states the applied line limits" $
         assertBool
           "expected the plain numeric limits"
-          ("defaults to 50 and is capped at 500" `isInfixOf` show toolDefinitions)
+          ("defaults to 50 and is capped at 500" `isInfixOf` show (toolDefinitionsFor (shellCatalog ToolAllow)))
     , testCase "configured tools are advertised together" $
         map toolNameOf (toolDefinitionsFor configuredTools)
           @?= [ "shell"
@@ -307,11 +305,11 @@ tests =
         withTemporaryDirectory "hutian-tool-output" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
             withPseudoTerminalOutput $ \readOutput -> do
+              runtime <- testToolRuntime directory jobs Nothing interactiveOutput
               _ <-
-                runToolCalls
-                  jobs
-                  directory
-                  ToolAllow
+                runToolCallsWith
+                  runtime
+                  (shellCatalog ToolAllow)
                   emptyConversation
                   [ToolCall "call-1" "shell" "{\"command\":\"printf out; printf err >&2\"}"]
               output <- readOutput
@@ -974,6 +972,12 @@ assertComesBefore events earlier later = do
 
 shellCall :: ToolCall
 shellCall = shellCallWith "call-1" "ls -la"
+
+planShell :: ToolPolicy -> ToolCall -> ToolPlan
+planShell policy = planToolWith (shellCatalog policy)
+
+shellCatalog :: ToolPolicy -> ToolCatalog
+shellCatalog policy = toolCatalog (defaultToolConfig {toolShell = policy})
 
 webfetchCall :: ToolCall
 webfetchCall = ToolCall "call-1" "webfetch" "{\"url\":\"https://example.test/page\"}"

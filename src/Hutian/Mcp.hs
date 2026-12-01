@@ -9,7 +9,6 @@ module Hutian.Mcp
   , McpSessionCache
   , newMcpSessionCache
   , McpToolOutcome (..)
-  , callMcpTool
   , callMcpToolWithSessions
   ) where
 
@@ -86,8 +85,7 @@ import System.Timeout (timeout)
 -- so a fixed id makes a transport that routes responses by id, as Streamable
 -- HTTP does, deliver one response to the wrong request and leave the others
 -- waiting on their streams until the body deadline. A process-wide counter
--- also covers discovery, which runs before the session cache is used, and
--- one-shot 'callMcpTool' callers that create a fresh cache for each call.
+-- also covers discovery, which runs before the session cache is used.
 {-# NOINLINE mcpRequestIdCounter #-}
 mcpRequestIdCounter :: IORef Int
 mcpRequestIdCounter = unsafePerformIO (newIORef 1)
@@ -263,14 +261,6 @@ withServerLock cache server action = do
   withMVar lock (const action)
   where
     key = sessionKey server
-
--- | Call one discovered MCP tool with a fresh, non-persistent session cache.
--- Callers that make several tool calls should keep an 'McpSessionCache' and use
--- 'callMcpToolWithSessions'.
-callMcpTool :: McpServer -> McpTool -> Value -> IO (Either McpError McpToolOutcome)
-callMcpTool server tool arguments = do
-  cache <- newMcpSessionCache
-  callMcpToolWithSessions cache server tool arguments
 
 -- | Call one discovered MCP tool and return its typed outcome. A Streamable
 -- HTTP server answers 404 after it closes an idle session; in that case a new

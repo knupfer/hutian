@@ -8,7 +8,6 @@ module Hutian.Llm.Settings
   , SystemPrompt (..)
   , LlmSettings (..)
   , LaunchSettings (..)
-  , parseLlmSettings
   , parseLlmSettingsWithFiles
   , parseLlmLaunchWithFiles
   , llmFilePaths
@@ -107,12 +106,11 @@ newtype SystemPrompt = SystemPrompt {unSystemPrompt :: String}
 -- variables. '--llama-socket' is optional and moves the HTTP request to the
 -- host relay. '--model-shell' selects deny, ask, or allow for the model's shell
 -- tool; its absence denies the tool, not the user's term mode.
-parseLlmSettings :: [String] -> Either String LlmSettings
-parseLlmSettings = parseLlmSettingsWithFiles []
-
--- | Parse settings with already-loaded contents for the file-backed options.
--- 'Hutian.Llm.loadLlmLaunch' reads and removes the files before calling this
--- function so the contents never appear in the process listing.
+--
+-- Settings with already-loaded contents for the file-backed options are parsed
+-- by 'parseLlmSettingsWithFiles'. 'Hutian.Llm.loadLlmLaunch' reads and removes
+-- the files before calling it so the contents never appear in the process
+-- listing.
 parseLlmSettingsWithFiles :: [(FilePath, String)] -> [String] -> Either String LlmSettings
 parseLlmSettingsWithFiles loaded arguments = do
   (launch, positionals) <- parseLlmLaunchWithFiles loaded arguments

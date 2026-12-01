@@ -10,7 +10,6 @@ module Hutian.Llm
   , module Hutian.Llm.Stream
   , LlmOutput (..)
   , loadLlmLaunch
-  , runLlm
   , runLlmWithTools
   , runLlmContinuation
   ) where
@@ -105,10 +104,6 @@ loadLlmWith parse arguments =
         -- handle stays open after the file is removed.
         _ <- evaluate (Text.length text)
         pure text
-
-runLlm :: LlmOutput -> InterruptFlag -> LlmSettings -> Conversation -> String -> IO (Maybe String)
-runLlm output interruptFlag settings conversation prompt =
-  llmResponseText <$> runLlmWithTools output interruptFlag settings conversation prompt
 
 runLlmWithTools :: LlmOutput -> InterruptFlag -> LlmSettings -> Conversation -> String -> IO LlmResult
 runLlmWithTools output interruptFlag settings conversation prompt

@@ -48,6 +48,9 @@ testSettings api tools model systemPrompt =
 parseSettings :: [String] -> Either String LlmSettings
 parseSettings = parseSettingsWithVerbosity "--verbosity" "high"
 
+parseLlmSettings :: [String] -> Either String LlmSettings
+parseLlmSettings = parseLlmSettingsWithFiles []
+
 parseSettingsWithVerbosity :: String -> String -> [String] -> Either String LlmSettings
 parseSettingsWithVerbosity flag value =
   parseLlmSettings . ([flag, value] ++)

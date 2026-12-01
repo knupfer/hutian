@@ -11,7 +11,7 @@ module Main (main) where
 
 import Control.Concurrent (forkIO)
 import Control.Exception (SomeException, try)
-import Control.Monad (forever, unless)
+import Control.Monad (forever, unless, void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (toLower)
@@ -48,7 +48,7 @@ import Hutian.Llm
   , LlmUrl (..)
   , ModelName (..)
   , SystemPrompt (..)
-  , runLlm
+  , runLlmWithTools
   )
 import Hutian.Llm.Stream (ToolCallDelta (..), mergeToolCallDeltas, parseStreamLine)
 import Hutian.Markdown
@@ -264,9 +264,9 @@ llmBenchmarks sink ttftPort fastPort flag =
   bgroup
     "llm"
     [ bench "first token (mock server)" $
-        whnfIO (runLlm output flag (settingsFor ttftPort) [] "hello")
+        whnfIO (void (runLlmWithTools output flag (settingsFor ttftPort) [] "hello"))
     , bench "stream 2000 chunks with rendering" $
-        whnfIO (runLlm output flag (settingsFor fastPort) [] "hello")
+        whnfIO (void (runLlmWithTools output flag (settingsFor fastPort) [] "hello"))
     ]
   where
     output = sinkOutput sink

@@ -23,7 +23,6 @@ import Hutian.Llm
   , LlmUrl (..)
   , ModelName (..)
   , SystemPrompt (..)
-  , runLlm
   , runLlmWithTools
   )
 import Hutian.Policy (ToolPolicy (..))
@@ -63,20 +62,21 @@ tests :: TestTree
 tests =
   testGroup
     "llm-integration"
-    [ testCase "runLlm streams reasoning, highlighted answer, and returns raw text" $ do
+    [ testCase "a streamed turn emits reasoning and a highlighted answer" $ do
         (port, requestVar) <- startFakeServer streamingChunks
         flag <- newInterruptFlag
         captured <-
           timeout 7000000 $
             captureStdout $
-              runLlm
-                stdoutLlmOutput
-                flag
-                (settingsFor port)
-                [UserEntry "prior", AssistantEntry "previous"]
-                "current"
+              llmResponseText
+                <$> runLlmWithTools
+                  stdoutLlmOutput
+                  flag
+                  (settingsFor port)
+                  [UserEntry "prior", AssistantEntry "previous"]
+                  "current"
         (result, output) <-
-          maybe (assertFailure "runLlm timed out" >> pure (Nothing, "")) pure captured
+          maybe (assertFailure "streamed turn timed out" >> pure (Nothing, "")) pure captured
         result @?= Just "# Answer\n**bold**\n"
         assertBool "thinking should be labelled" ((dimTealForeground ++ "think") `isInfixOf` output)
         assertBool "answer should be labelled" ("\ESC[1;38;2;0;255;200manswer" `isInfixOf` output)
@@ -131,7 +131,7 @@ tests =
         llmToolCalls result
           @?= [ToolCall "call-1" "shell" "{\"command\":\"ls\"}"]
         llmResponseText result @?= Nothing
-    , testCase "runLlm processes a final stream line without a newline" $ do
+    , testCase "a final stream line without a newline is processed" $ do
         let chunk =
               Aeson.object
                 [ "choices"
@@ -147,7 +147,8 @@ tests =
         captured <-
           timeout 7000000 $
             captureStdout $
-              runLlm stdoutLlmOutput flag (settingsFor port) [] "hello"
+              llmResponseText
+                <$> runLlmWithTools stdoutLlmOutput flag (settingsFor port) [] "hello"
         (result, _) <-
           maybe
             (assertFailure "unterminated stream test timed out" >> pure (Nothing, ""))
@@ -160,7 +161,8 @@ tests =
         captured <-
           timeout 7000000 $
             captureStderr $
-              runLlm stdoutLlmOutput flag (settingsFor port) [] "hello"
+              llmResponseText
+                <$> runLlmWithTools stdoutLlmOutput flag (settingsFor port) [] "hello"
         (result, output) <-
           maybe (assertFailure "error response test timed out" >> pure (Nothing, "")) pure captured
         result @?= Nothing

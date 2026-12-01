@@ -12,11 +12,9 @@ module Hutian.Tool
   , Approval (..)
   , ToolPlan (..)
   , ToolRun (..)
-  , toolDefinitions
   , toolDefinitionsFor
   , toolDefinitionsText
   , builtinToolNames
-  , planTool
   , planToolWith
   , resolveTool
   , subagentToolName
@@ -62,7 +60,6 @@ import Hutian.Tool.Catalog
   , mcpServerHandlersOf
   , mcpServerNameOf
   , mcpServerPolicyOf
-  , shellOnlyCatalog
   )
 import Hutian.Tool.Config
   ( HandlerConfigs
@@ -130,11 +127,6 @@ data ToolRun
   = ToolsCompleted
   | ToolsAborted
   deriving stock (Eq, Show)
-
--- | The shell tools, advertised when a caller only supplies a shell policy.
--- Request bodies use 'toolDefinitionsFor' with the full configuration.
-toolDefinitions :: [Value]
-toolDefinitions = toolDefinitionsFor (shellOnlyCatalog ToolAllow)
 
 -- | The tool definitions as the JSON array sent in a chat request body, or an
 -- empty string when no tools are advertised so the block stays hidden.
@@ -408,24 +400,26 @@ planToolWith catalog call =
                 Right action -> PlanExecute (approvalFor policy action) action
         _ -> PlanRefuse (toolError (disabledText ref))
 
--- | Shell-only planning, kept for callers that have no full tool configuration.
--- A denied shell refuses before resolving any name, so the model cannot probe
--- which tool names exist.
-planTool :: ToolPolicy -> ToolCall -> ToolPlan
-planTool ToolDeny _ = PlanRefuse (toolError "the model shell tools are disabled")
-planTool policy call = planToolWith (shellOnlyCatalog policy) call
-
 approvalFor :: ToolPolicy -> ToolAction -> Approval
-approvalFor ToolAsk action =
+approvalFor ToolAsk action
+  | actionRequiresApproval action = AskUser
+  | otherwise = RunNow
+approvalFor ToolAllow _ = RunNow
+approvalFor ToolDeny _ = RunNow
+
+-- | Whether an interactive @ask@ policy should ask before this action. Keeping
+-- this exhaustive prevents a newly added action from silently defaulting to the
+-- automatic path.
+actionRequiresApproval :: ToolAction -> Bool
+actionRequiresApproval action =
   case action of
-    RunShell {} -> AskUser
-    FetchUrl {} -> AskUser
-    KillJob {} -> AskUser
-    CallMcp {} -> AskUser
-    ListJobs -> RunNow
-    ReadJobOutput {} -> RunNow
-    RunSubagent {} -> RunNow
-approvalFor _ _ = RunNow
+    RunShell {} -> True
+    FetchUrl {} -> True
+    KillJob {} -> True
+    CallMcp {} -> True
+    ListJobs -> False
+    ReadJobOutput {} -> False
+    RunSubagent {} -> False
 
 decodeToolAction :: ToolRef -> ToolCall -> Either String ToolAction
 decodeToolAction ref call =

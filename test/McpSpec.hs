@@ -25,7 +25,6 @@ import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Json (jsonInt, jsonText, objectField)
 import Hutian.Mcp
   ( McpToolOutcome (..)
-  , callMcpTool
   , callMcpToolWithSessions
   , discoverMcpServers
   , newMcpSessionCache
@@ -105,8 +104,10 @@ tests =
               map mcpToolName (mcpServerTools discoveredServer) @?= ["search"]
               case mcpServerTools discoveredServer of
                 searchTool : _ -> do
+                  cache <- newMcpSessionCache
                   result <-
-                    callMcpTool
+                    callMcpToolWithSessions
+                      cache
                       discoveredServer
                       searchTool
                       (object ["query" .= ("haskell" :: String)])

@@ -21,7 +21,6 @@ import Hutian.Llm
   , LlmUrl (..)
   , ModelName (..)
   , SystemPrompt (..)
-  , runLlm
   , runLlmWithTools
   )
 import Hutian.Llm.UnixSocket (postUnixStream)
@@ -109,7 +108,7 @@ socketTests =
           (status, body) <- maybe (assertFailure "socket request timed out" >> pure (0, "")) pure result
           status @?= 500
           assertInfix "upstream exploded" body
-    , testCase "runLlm streams through a Unix socket" $
+    , testCase "a streamed turn goes through a Unix socket" $
         withTemporaryDirectory "hutian-unix-client" $ \directory -> do
           let socketPath = directory ++ "/llm.sock"
               settings = settingsForSocket socketPath
@@ -118,9 +117,15 @@ socketTests =
           captured <-
             timeout 7000000 $
               captureStdout $
-                runLlm stdoutLlmOutput flag settings [UserEntry "prior"] "current"
+                llmResponseText
+                  <$> runLlmWithTools
+                    stdoutLlmOutput
+                    flag
+                    settings
+                    [UserEntry "prior"]
+                    "current"
           (result, output) <-
-            maybe (assertFailure "runLlm timed out" >> pure (Nothing, "")) pure captured
+            maybe (assertFailure "streamed turn timed out" >> pure (Nothing, "")) pure captured
           result @?= Just "answer\n"
           assertBool ("answer label missing: " ++ output) ("answer" `isInfixOf` output)
           request <- awaitMVar "Unix server did not receive a request" requests
@@ -155,12 +160,18 @@ socketTests =
               assertBool
                 "cancelling the worker must not be reported as a request error"
                 (not ("thread killed" `isInfixOf` errors))
-    , testCase "runLlm reports errors without crashing when the socket is missing" $ do
+    , testCase "a missing socket reports an error without crashing" $ do
         flag <- newInterruptFlag
         captured <-
           timeout 3000000 $
             captureStderr $
-              runLlm stdoutLlmOutput flag (settingsForSocket "/nonexistent/hutian/llm.sock") [] "hello"
+              llmResponseText
+                <$> runLlmWithTools
+                  stdoutLlmOutput
+                  flag
+                  (settingsForSocket "/nonexistent/hutian/llm.sock")
+                  []
+                  "hello"
         (result, errors) <-
           maybe (assertFailure "missing socket test timed out" >> pure (Nothing, "")) pure captured
         result @?= Nothing

@@ -6,7 +6,6 @@
 module Hutian.Tool.Exec
   ( ToolRuntime (..)
   , ToolRun (..)
-  , runToolCalls
   , runToolCallsWith
   ) where
 
@@ -43,7 +42,7 @@ import Hutian.Conversation
   , abortedToolMessage
   , appendToolResult
   )
-import Hutian.Context (TurnContext (MainContext))
+import Hutian.Context (TurnContext)
 import Hutian.Interrupt (InterruptFlag, raceInterruptWith)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
@@ -64,15 +63,12 @@ import Hutian.Mcp
   ( McpSessionCache
   , McpToolOutcome (..)
   , callMcpToolWithSessions
-  , newMcpSessionCache
   )
 import Hutian.Mcp.Protocol (mcpErrorText, mcpToolDisplayName)
 import Hutian.Output
   ( Output (..)
   , OutputEvent (..)
-  , interactiveOutput
   )
-import Hutian.Policy (ToolPolicy)
 import Hutian.Render
   ( OutputKind (..)
   , ToolApproval (..)
@@ -82,7 +78,6 @@ import Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
   , capturedStreamsText
-  , defaultShellTimeoutSeconds
   , runShellCommandCapturedFor
   )
 import Hutian.Tool
@@ -91,7 +86,6 @@ import Hutian.Tool
   , ToolAction (..)
   , ToolPlan (..)
   , ToolRun (..)
-  , planTool
   , planToolWith
   )
 import Hutian.Tool.Catalog
@@ -107,8 +101,7 @@ import Hutian.Tool.Config
   )
 import Hutian.Tool.Error (toolError)
 import Hutian.Tool.ResultText
-  ( defaultMaxToolResultBytes
-  , limitResultText
+  ( limitResultText
   , limitResultTextRetained
   )
 import Hutian.Transcript
@@ -159,32 +152,6 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
   , toolRuntimeHandler :: Output -> String -> String -> HandlerConfig -> String -> IO (Either String String)
   }
-
--- | Run the requested calls with a shell-only policy. This preserves the shell
--- tool entry point used by tests and direct callers.
-runToolCalls :: JobRuntime -> FilePath -> ToolPolicy -> Conversation -> [ToolCall] -> IO (ToolRun, Conversation)
-runToolCalls jobs workingDirectory policy conversation calls = do
-  mcpSessions <- newMcpSessionCache
-  runToolCallsPlanned
-    (planTool policy)
-    ToolRuntime
-      { toolRuntimeJobs = jobs
-      , toolRuntimeWorkingDirectory = workingDirectory
-      , toolRuntimeContext = MainContext
-      , toolRuntimeVerbosity = VerbosityHigh
-      , toolRuntimeMaxToolResultBytes = defaultMaxToolResultBytes
-      , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
-      , toolRuntimeInterrupt = Nothing
-      , toolRuntimeOutput = interactiveOutput
-      , toolRuntimeMcpSessions = mcpSessions
-      , toolRuntimeTranscript = Nothing
-      , toolRuntimeSubagent = \_ _ _ ->
-          pure (Left (toolError "the model subagent tools are disabled"))
-      , toolRuntimeHandler = \_ _ _ _ _ ->
-          pure (Left (toolError "the model result handler is disabled"))
-      }
-    conversation
-    calls
 
 -- | Run the requested calls using the full tool configuration. A turn's calls
 -- run concurrently, but their output and results keep the request order.
@@ -419,29 +386,69 @@ appendBatchOutcome current outcome =
 exceptionMessage :: SomeException -> String
 exceptionMessage = toolError . displayException
 
--- | Show the start of an action that runs without an approval prompt. Approval
--- prompts present their own command or arguments, so this only covers the
--- immediate path.
-presentActionStart :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ()
-presentActionStart output context call action =
+-- | The presentation and approval behavior for one action. Building it from the
+-- action in one exhaustive match keeps the planner, terminal prompts, and
+-- denial text from disagreeing when an action is added.
+data ActionPresentation = ActionPresentation
+  { actionStart :: IO ()
+  , actionConfirm :: IO ToolApproval
+  , actionDenial :: String
+  }
+
+actionPresentation :: Output -> TurnContext -> ToolCall -> ToolAction -> ActionPresentation
+actionPresentation output context call action =
   case action of
     RunShell _ command ->
-      outputPresent output (PresentToolCommand context (toolCallName call) command)
+      let name = toolCallName call
+       in ActionPresentation
+            { actionStart = present (PresentToolCommand context name command)
+            , actionConfirm = outputConfirmToolCommand output context name command
+            , actionDenial = denial "the shell command"
+            }
     FetchUrl url ->
-      outputPresent output (PresentToolCommand context "webfetch" url)
+      ActionPresentation
+        { actionStart = present (PresentToolCommand context "webfetch" url)
+        , actionConfirm = outputConfirmToolCommand output context "webfetch" url
+        , actionDenial = denial "webfetch"
+        }
     CallMcp server tool arguments ->
-      presentMcpArguments
-        output
-        context
-        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
-        arguments
+      let displayName = mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
+          start = presentMcpArguments output context displayName arguments
+       in ActionPresentation
+            { actionStart = start
+            , actionConfirm = start >> outputConfirmApproval output
+            , actionDenial = denial "MCP tool call"
+            }
     ListJobs ->
-      outputPresent output (PresentToolLabel context "jobs")
+      let start = present (PresentToolLabel context "jobs")
+       in ActionPresentation
+            { actionStart = start
+            , actionConfirm = start >> outputConfirmApproval output
+            , actionDenial = denial "listing jobs"
+            }
     ReadJobOutput {} ->
-      outputPresent output (PresentToolLabel context "job_output")
+      let start = present (PresentToolLabel context "job_output")
+       in ActionPresentation
+            { actionStart = start
+            , actionConfirm = start >> outputConfirmApproval output
+            , actionDenial = denial "reading job output"
+            }
     KillJob {} ->
-      outputPresent output (PresentToolLabel context "job_kill")
-    RunSubagent {} -> pure ()
+      let start = present (PresentToolLabel context "job_kill")
+       in ActionPresentation
+            { actionStart = start
+            , actionConfirm = start >> outputConfirmApproval output
+            , actionDenial = denial "stopping the job"
+            }
+    RunSubagent {} ->
+      ActionPresentation
+        { actionStart = pure ()
+        , actionConfirm = outputConfirmApproval output
+        , actionDenial = denial "running the subagent"
+        }
+  where
+    present = outputPresent output
+    denial text = toolError ("the user did not approve " ++ text)
 
 runToolCall
   :: (ToolCall -> ToolPlan)
@@ -463,10 +470,11 @@ runToolCallWithPlan runtime conversation call plan = do
   case plan of
     PlanRefuse message -> finishFailure message
     PlanExecute approval action -> do
+      let presentation = actionPresentation output context call action
       decision <-
         case approval of
-          RunNow -> describeAction action >> pure ToolApproved
-          AskUser -> confirmAction action
+          RunNow -> actionStart presentation >> pure ToolApproved
+          AskUser -> actionConfirm presentation
       -- Only an interactive approval has a decision worth recording. RunNow is
       -- the policy's automatic path, not a user response.
       case approval of
@@ -475,7 +483,7 @@ runToolCallWithPlan runtime conversation call plan = do
         RunNow -> pure ()
       case decision of
         ToolApproved -> executeAction action
-        ToolDenied -> finishFailure (deniedMessage action)
+        ToolDenied -> finishFailure (actionDenial presentation)
         ToolAborted -> aborted
   where
     transcriptName = planDisplayName plan call
@@ -528,22 +536,6 @@ runToolCallWithPlan runtime conversation call plan = do
               -- tool result recorded in the transcript.
               recordToolResult ToolSucceeded answer
               pure (ToolsCompleted, appendToolResult (toolCallId call) answer conversation)
-
-    -- Show a call before it runs. Approval-capable actions show their own label
-    -- inside 'confirmAction', so this only handles the immediate path.
-    describeAction = presentActionStart output context call
-
-    confirmAction = confirmActionFor output context call
-
-    deniedMessage action =
-      toolError
-        ( case action of
-            RunShell {} -> "the user did not approve the shell command"
-            FetchUrl {} -> "the user did not approve the webfetch"
-            CallMcp {} -> "the user did not approve the MCP tool call"
-            KillJob {} -> "the user did not approve stopping the job"
-            _ -> "the user did not approve the tool call"
-        )
 
     executeAction action =
       case toolRuntimeInterrupt runtime of
@@ -692,27 +684,6 @@ presentMcpArguments output context displayName arguments =
   outputPresent
     output
     (PresentToolArguments context displayName (jsonText arguments))
-
--- | Ask for one action's approval. A batched call is approved exactly like a
--- direct one.
-confirmActionFor :: Output -> TurnContext -> ToolCall -> ToolAction -> IO ToolApproval
-confirmActionFor output context call action =
-  case action of
-    RunShell _ command ->
-      outputConfirmToolCommand output context (toolCallName call) command
-    FetchUrl url ->
-      outputConfirmToolCommand output context "webfetch" url
-    CallMcp server tool arguments -> do
-      presentMcpArguments
-        output
-        context
-        (mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool))
-        arguments
-      outputConfirmApproval output
-    KillJob {} -> do
-      outputPresent output (PresentToolLabel context "job_kill")
-      outputConfirmApproval output
-    _ -> pure ToolApproved
 
 -- | Run a command the model is already allowed to execute.
 executeShellTool

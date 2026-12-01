@@ -20,7 +20,14 @@ import Data.Word (Word8)
 import Hutian.Conversation (ConversationEntry (..))
 import Hutian.Http.Wire (recvAll, recvExactly, recvUntil)
 import Hutian.Interrupt (newInterruptFlag)
-import Hutian.Llm (LlmSettings (..), LlmUrl (..), ModelName (..), SystemPrompt (..), runLlm)
+import Hutian.Llm
+  ( LlmResult (llmResponseText)
+  , LlmSettings (..)
+  , LlmUrl (..)
+  , ModelName (..)
+  , SystemPrompt (..)
+  , runLlmWithTools
+  )
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (toolCatalog)
 import Hutian.Verbosity (Verbosity (..))
@@ -440,7 +447,13 @@ endToEndTests =
               captured <-
                 timeout 7000000 $
                   captureStdout $
-                    runLlm stdoutLlmOutput flag settings [UserEntry "prior"] "current prompt"
+                    llmResponseText
+                      <$> runLlmWithTools
+                        stdoutLlmOutput
+                        flag
+                        settings
+                        [UserEntry "prior"]
+                        "current prompt"
               (result, output) <-
                 maybe (assertFailure "relay request timed out" >> pure (Nothing, "")) pure captured
               result @?= Just "answer\n"
