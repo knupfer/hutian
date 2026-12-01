@@ -5,6 +5,7 @@
 -- "Hutian.Mcp".
 module Hutian.Mcp.Protocol
   ( McpError (..)
+  , McpToolOutcome (..)
   , decodeSsePayloads
   , mcpCallToolRequest
   , mcpErrorText
@@ -16,7 +17,7 @@ module Hutian.Mcp.Protocol
   , mcpToolDefinition
   , mcpToolDisplayName
   , mcpToolFunctionName
-  , mcpToolResultText
+  , mcpToolOutcome
   , parseTools
   , protocolError
   , sanitizeName
@@ -34,6 +35,7 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isAlphaNum, isAscii, isSpace)
 import Data.List (intercalate)
 import qualified Data.Text as Text
+import Hutian.Context (sanitizeLabelText)
 import Hutian.Json
   ( jsonInt
   , jsonText
@@ -63,6 +65,15 @@ mcpErrorText (McpHttpError status body) =
   "HTTP " ++ show status ++ (if null body then "" else ": " ++ body)
 mcpErrorText (McpTransportError message) = message
 mcpErrorText (McpProtocolError message) = message
+
+-- | The result of a tool call that reached the server. A tool-level failure is
+-- distinct from a transport or protocol failure: the server answered, but the
+-- tool itself reported that it failed. Callers must not run result handlers for
+-- 'McpToolFailed'.
+data McpToolOutcome
+  = McpToolSucceeded String
+  | McpToolFailed String
+  deriving stock (Eq, Show)
 
 mcpInitializeRequest :: Int -> Value
 mcpInitializeRequest identifier =
@@ -118,17 +129,18 @@ mcpToolFunctionName serverName toolName =
   "mcp__" ++ sanitizeName serverName ++ "__" ++ sanitizeName toolName
 
 -- | The dotted label used in prompts for one MCP tool. Display text keeps the
--- server's real names; only the API-facing function name is sanitized.
+-- server's real names; only the API-facing function name is sanitized. Control
+-- characters are still removed because a server chooses its tool names.
 mcpToolDisplayName :: String -> String -> String
 mcpToolDisplayName serverName toolName =
-  "mcp." ++ serverName ++ "." ++ toolName
+  "mcp." ++ sanitizeLabelText serverName ++ "." ++ sanitizeLabelText toolName
 
 -- | The path of the result handler for one concrete MCP tool. The handler is a
 -- child of the tool call, so its prompts nest under the tool instead of a
 -- sibling @handlers@ namespace.
 mcpHandlerName :: String -> String -> String
 mcpHandlerName serverName toolName =
-  "mcp." ++ serverName ++ "." ++ toolName ++ ".handler"
+  mcpToolDisplayName serverName toolName ++ ".handler"
 
 sanitizeName :: String -> String
 sanitizeName text =
@@ -217,11 +229,13 @@ parseTool tool@(Object fields) =
         Aeson.Error message -> protocolError ("invalid MCP tool: " ++ message)
 parseTool _ = protocolError "MCP tool is not an object"
 
--- | Turn a @tools/call@ result into text for the model. MCP servers return one
--- or more content parts; text and resource parts are unwrapped, while other
--- content types are labelled without copying their payload.
-mcpToolResultText :: Value -> Either McpError String
-mcpToolResultText value =
+-- | Turn a @tools/call@ result into a typed outcome. MCP servers return one or
+-- more content parts; text and resource parts are unwrapped, while other
+-- content types are labelled without copying their payload. A server-reported
+-- @isError@ result becomes 'McpToolFailed', so callers can bypass result
+-- handlers and record a failed tool call.
+mcpToolOutcome :: Value -> Either McpError McpToolOutcome
+mcpToolOutcome value =
   case value of
     Object fields -> do
       let content =
@@ -231,8 +245,10 @@ mcpToolResultText value =
           text
             | null content = structured
             | otherwise = intercalate "\n" content
-          isError = lookupBoolField "isError" fields
-      pure (if isError then "MCP tool error: " ++ text else text)
+      pure $
+        if lookupBoolField "isError" fields
+          then McpToolFailed ("MCP tool error: " ++ text)
+          else McpToolSucceeded text
     _ -> protocolError "MCP tool result is not an object"
 
 contentText :: Value -> String

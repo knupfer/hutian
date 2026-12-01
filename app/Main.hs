@@ -23,6 +23,7 @@ import Hutian.Context (TurnContext (MainContext))
 import Hutian.Conversation (emptyConversation)
 import Hutian.Editor (InputMode (..), initialPromptBuffers)
 import Hutian.History (History (..))
+import Hutian.Highlight (sanitizeOutput)
 import Hutian.Interrupt
   ( clearInterrupt
   , installInterruptHandler
@@ -167,7 +168,7 @@ runBatch env promptWords = do
           consoleWriteErrorLine problem
           exitWith (ExitFailure 1)
         Right answer -> do
-          consoleWrite (trailingNewline answer)
+          consoleWrite (trailingNewline (sanitizeOutput answer))
           consoleFlush
 
 -- | Positional arguments are the first user message. Without them, batch mode

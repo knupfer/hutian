@@ -45,6 +45,12 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Terminal labels and batch answers now neutralize control characters from
+  configured or server-provided names and from model output, so they cannot
+  inject escape sequences into the terminal.
+- An MCP result with `isError` is a typed `McpToolFailed` outcome: it bypasses
+  result handlers and is recorded as a failed tool result instead of a
+  successful one.
 - Markdown thematic breaks now require one repeated marker character, so a
   mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
   `takeWidth` implementation instead of duplicating the width loop.

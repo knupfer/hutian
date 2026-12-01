@@ -3,7 +3,7 @@ module RenderSpec (tests) where
 import Data.List (isInfixOf, isSuffixOf)
 import Hutian.Ansi (darkenColour, rgb)
 import qualified Hutian.Ansi as Ansi
-import Hutian.Context (TurnContext (MainContext), askLabel, subagentContext)
+import Hutian.Context (TurnContext (MainContext), askLabel, contextPath, subagentContext)
 import Hutian.Editor (cursorPosition, initialPrompt, setPromptText)
 import Hutian.Highlight (highlightJsonText)
 import Hutian.Render
@@ -212,6 +212,12 @@ tests =
         askLabel (subagentContext MainContext "cheap") @?= "cheap.ask"
         askLabel (subagentContext (subagentContext MainContext "foo") "bar")
           @?= "foo.bar.ask"
+    , testCase "context names cannot inject terminal controls" $ do
+        let context = subagentContext MainContext "bad\nname\ESC[31m"
+        askLabel context @?= "bad name [31m.ask"
+        answerLabelText context
+          @?= dimBlueForeground ++ "bad name [31m.answer" ++ reset
+        contextPath context @?= ["bad name [31m"]
     , testCase "reasoning, answer, and tool labels are dim blue for a subagent" $ do
         reasoningLabelText MainContext @?= dimTealForeground ++ "think" ++ reset
         reasoningLabelText (subagentContext MainContext "cheap")

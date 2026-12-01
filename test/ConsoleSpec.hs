@@ -8,12 +8,14 @@ import Hutian.Console
   , consoleWriteHandlerPromptIn
   , consoleWriteSubagentPrompt
   , consoleWriteToolDefinitions
+  , printOutputLabelIn
   , withGrayOutput
   )
 import Hutian.Context (TurnContext (MainContext))
 import Hutian.Highlight (highlightJsonText)
 import Hutian.Render
-  ( ToolApproval (..)
+  ( OutputKind (..)
+  , ToolApproval (..)
   , approvalDecisionText
   , approvalForKey
   , approvePromptText
@@ -136,6 +138,11 @@ tests =
             "Tool: mcp.demo.search\nResult:\nFound results\n"
           output <- readOutput
           filter (/= '\r') (stripAnsi output) @?= "mcp.demo.search.handler.ask\n"
+    , testCase "output labels neutralize terminal escape sequences" $
+        withPseudoTerminalOutput $ \readOutput -> do
+          printOutputLabelIn MainContext "mcp\ESC[2J.demo" ToolOutput
+          output <- readOutput
+          stripAnsi output @?= "mcp [2J.demo.output\r\n"
     , testCase "an empty tool catalog prints no tools block" $
         withPseudoTerminalOutput $ \readOutput -> do
           consoleWriteToolDefinitions MainContext ""

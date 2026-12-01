@@ -24,13 +24,15 @@ import Hutian.Conversation
 import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Json (jsonInt, jsonText, objectField)
 import Hutian.Mcp
-  ( callMcpTool
+  ( McpToolOutcome (..)
+  , callMcpTool
   , callMcpToolWithSessions
   , discoverMcpServers
   , newMcpSessionCache
   )
 import Hutian.Output (interactiveOutput, silentOutput)
 import Hutian.Policy (ToolPolicy (..))
+import Hutian.Tool (ToolRun (..))
 import Hutian.Tool.Catalog
   ( McpServer (..)
   , mcpSessionIdFromString
@@ -106,7 +108,7 @@ tests =
                       discoveredServer
                       searchTool
                       (object ["query" .= ("haskell" :: String)])
-                  result @?= Right "Found results"
+                  result @?= Right (McpToolSucceeded "Found results")
                 [] -> assertFailure "discovery returned no tools"
             _ -> assertFailure "discovery did not return exactly one server"
           bodies <- reverse <$> readIORef requests
@@ -143,9 +145,9 @@ tests =
                 searchTool : _ -> do
                   let arguments = object ["query" .= ("haskell" :: String)]
                   callMcpToolWithSessions cache discoveredServer searchTool arguments
-                    >>= (@?= Right "Found results")
+                    >>= (@?= Right (McpToolSucceeded "Found results"))
                   callMcpToolWithSessions cache discoveredServer searchTool arguments
-                    >>= (@?= Right "Found results")
+                    >>= (@?= Right (McpToolSucceeded "Found results"))
                   bodies <- reverse <$> readIORef requests
                   let initializeBodies =
                         filter
@@ -247,6 +249,46 @@ tests =
                   (not ("Found results" `isInfixOf` plain))
                 readIORef received >>= (@?= Just "Found results\n")
                 conversation @?= [ToolResultEntry "call-1" "handled\n"]
+    , testCase "an MCP tool error bypasses its result handler" $
+        withMcpUpstreamWithToolResult fakeToolErrorResult $ \port _ ->
+          withTemporaryDirectory "hutian-mcp-error" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              let handler =
+                    AgentConfig
+                      { agentModel = "unused"
+                      , agentDescription = "unused"
+                      , agentSystemPrompt = "unused"
+                      , agentTools = defaultToolConfig
+                      }
+                  server =
+                    McpServerConfig
+                      { mcpServerName = "demo"
+                      , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                      , mcpServerPolicy = ToolAllow
+                      , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
+                      }
+              discovered <- discoverMcpServers (\_ -> pure ()) [server]
+              handled <- newIORef False
+              base <- testToolRuntime directory jobs Nothing silentOutput
+              let runtime =
+                    base
+                      { toolRuntimeHandler =
+                          \_ _ _ _ _ -> do
+                            writeIORef handled True
+                            pure (Right "handler ran")
+                      }
+                  catalog =
+                    withMcpServers discovered
+                      (toolCatalog (defaultToolConfig {toolMcp = [server]}))
+              (status, conversation) <-
+                runToolCallsWith
+                  runtime
+                  catalog
+                  emptyConversation
+                  [ToolCall "call-1" "mcp__demo__search" "{\"query\":\"haskell\"}"]
+              status @?= ToolsCompleted
+              readIORef handled >>= (@?= False)
+              conversation @?= [ToolResultEntry "call-1" "MCP tool error: nope\n"]
     , testCase "a denied MCP server is not contacted" $ do
         let server =
               McpServerConfig
@@ -333,7 +375,12 @@ tests =
 -- * Fake MCP server
 
 withMcpUpstream :: (Int -> IORef [ByteString] -> IO a) -> IO a
-withMcpUpstream action =
+withMcpUpstream = withMcpUpstreamWithToolResult fakeToolCallResult
+
+-- | Run a fake MCP server whose @tools/call@ result is the given JSON object.
+-- Discovery and initialization still use the normal responses.
+withMcpUpstreamWithToolResult :: ByteString -> (Int -> IORef [ByteString] -> IO a) -> IO a
+withMcpUpstreamWithToolResult toolResult action =
   bracket start stop $ \(port, requests, _) -> action port requests
   where
     start = do
@@ -343,7 +390,9 @@ withMcpUpstream action =
       listen listener 8
       port <- fromIntegral <$> socketPort listener
       requests <- newIORef []
-      _ <- forkIO $ serveMany listener requests (pure . responseFor) 4
+      _ <-
+        forkIO $
+          serveMany listener requests (pure . responseForWith toolResult) 4
       pure (port, requests, listener)
     stop (_, _, listener) = close listener `catch` \(_ :: SomeException) -> pure ()
 
@@ -475,6 +524,10 @@ fakeToolCallResult :: ByteString
 fakeToolCallResult =
   "{\"content\":[{\"type\":\"text\",\"text\":\"Found results\"}]}"
 
+fakeToolErrorResult :: ByteString
+fakeToolErrorResult =
+  "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"nope\"}]}"
+
 responseForExpiring :: ExpiringMcpState -> ByteString -> IO ByteString
 responseForExpiring state request
   | "notifications/initialized" `BS.isInfixOf` request =
@@ -538,7 +591,10 @@ notFoundResponse =
         ]
 
 responseFor :: ByteString -> ByteString
-responseFor request
+responseFor = responseForWith fakeToolCallResult
+
+responseForWith :: ByteString -> ByteString -> ByteString
+responseForWith toolResult request
   | "notifications/initialized" `BS.isInfixOf` request =
       "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
   | "initialize" `BS.isInfixOf` request =
@@ -552,7 +608,7 @@ responseFor request
   | "tools/call" `BS.isInfixOf` request =
       sseResponse
         False
-        (jsonRpcResult request fakeToolCallResult)
+        (jsonRpcResult request toolResult)
   | otherwise =
       "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 

@@ -13,7 +13,7 @@ tests :: TestTree
 tests =
   testGroup
     "mcp-protocol"
-    [ testCase "tool names are namespaced for the API and displayed verbatim" $ do
+    [ testCase "tool names are namespaced for the API and displayed readably" $ do
         mcpToolFunctionName "demo" "search"
           @?= "mcp__demo__search"
         mcpToolDisplayName "demo" "search"
@@ -22,6 +22,11 @@ tests =
           @?= "mcp__a_b__x_y"
         mcpToolDisplayName "a.b" "x y"
           @?= "mcp.a.b.x y"
+    , testCase "display names cannot carry terminal controls" $ do
+        mcpToolDisplayName "demo\nserver" "search\ESC[2J"
+          @?= "mcp.demo server.search [2J"
+        mcpHandlerName "demo\nserver" "search\ESC[2J"
+          @?= "mcp.demo server.search [2J.handler"
     , testCase "result handler paths use the real tool names" $ do
         mcpHandlerName "demo" "search"
           @?= "mcp.demo.search.handler"
@@ -91,21 +96,21 @@ tests =
           3
           [object ["jsonrpc" .= ("2.0" :: String), "id" .= ("3" :: String), "result" .= object ["ok" .= True]]]
           @?= Right (object ["ok" .= True])
-    , testCase "text and error content become tool text" $ do
-        mcpToolResultText
+    , testCase "text and error content become typed tool outcomes" $ do
+        mcpToolOutcome
           (object ["content" .= [object ["type" .= ("text" :: String), "text" .= ("hello" :: String)]]])
-          @?= Right "hello"
-        mcpToolResultText
+          @?= Right (McpToolSucceeded "hello")
+        mcpToolOutcome
           ( object
               [ "isError" .= True
               , "content" .= [object ["type" .= ("text" :: String), "text" .= ("nope" :: String)]]
               ]
           )
-          @?= Right "MCP tool error: nope"
+          @?= Right (McpToolFailed "MCP tool error: nope")
     , testCase "structured content is returned as JSON text" $
-        mcpToolResultText
+        mcpToolOutcome
           (object ["structuredContent" .= object ["answer" .= (42 :: Int)]])
-          @?= Right "{\"answer\":42}"
+          @?= Right (McpToolSucceeded "{\"answer\":42}")
     , testCase "typed errors format consistently" $ do
         mcpErrorText (McpHttpError 502 "bad gateway")
           @?= "HTTP 502: bad gateway"

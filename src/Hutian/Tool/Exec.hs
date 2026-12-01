@@ -60,7 +60,12 @@ import Hutian.Jobs.Runtime
   , readJobOutput
   , startJob
   )
-import Hutian.Mcp (McpSessionCache, callMcpToolWithSessions, newMcpSessionCache)
+import Hutian.Mcp
+  ( McpSessionCache
+  , McpToolOutcome (..)
+  , callMcpToolWithSessions
+  , newMcpSessionCache
+  )
 import Hutian.Mcp.Protocol (mcpErrorText, mcpToolDisplayName)
 import Hutian.Output
   ( Output (..)
@@ -491,8 +496,8 @@ runToolCallWithPlan runtime conversation call plan = do
 
     finishError = finishWith ToolFailed ToolsCompleted True
 
-    -- | A failed result that is not copied to the diagnostics stream: either a
-    -- refusal that is fed back to the model, or a result whose text already
+    -- | A failed result that is not copied to the diagnostics stream: a
+    -- refusal, a server-reported tool error, or a result whose text already
     -- contains the output.
     finishFailure = finishWith ToolFailed ToolsCompleted False
 
@@ -647,15 +652,28 @@ runToolCallWithPlan runtime conversation call plan = do
           arguments
       case result of
         Left failure -> finishError (mcpErrorText failure)
-        Right text -> do
+        Right outcome -> do
+          let raw =
+                case outcome of
+                  McpToolSucceeded text -> text
+                  McpToolFailed text -> text
           (formatted, _) <-
-            limitResult runtime (trailingNewline text)
-          case handlerConfig of
-            Nothing -> do
-              present (PresentResultLabel context displayName ToolOutput)
-              when showOutputBody (present (PresentTextBlock formatted))
-            Just _ -> pure ()
-          finishResult handlerConfig serverName localName formatted
+            limitResult runtime (trailingNewline raw)
+          let presentRaw = do
+                present (PresentResultLabel context displayName ToolOutput)
+                when showOutputBody (present (PresentTextBlock formatted))
+          -- A server-reported tool error is a failed tool result, not a
+          -- successful result to summarize. It bypasses the result handler and
+          -- is recorded as failed.
+          case outcome of
+            McpToolFailed _ -> do
+              presentRaw
+              finishFailure formatted
+            McpToolSucceeded _ -> do
+              case handlerConfig of
+                Nothing -> presentRaw
+                Just _ -> pure ()
+              finishResult handlerConfig serverName localName formatted
 
 -- | Show an MCP call's arguments before it runs or before it is approved.
 presentMcpArguments :: Output -> TurnContext -> String -> Value -> IO ()

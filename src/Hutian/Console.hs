@@ -48,6 +48,7 @@ import qualified Data.ByteString as BS
 import Data.Foldable (for_)
 import Foreign.Marshal.Alloc (allocaBytes)
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
+import Hutian.Context (sanitizeLabelText)
 import Hutian.Highlight (sanitize, sanitizeOutput)
 import Hutian.Render
   ( CursorStyle (..)
@@ -312,7 +313,7 @@ drainChunk = 4096
 
 printOutputLabelIn :: TurnContext -> String -> OutputKind -> IO ()
 printOutputLabelIn context toolPath kind = do
-  consoleWriteLine (outputLabelTextIn context toolPath kind)
+  consoleWriteLine (outputLabelTextIn context (sanitizeLabelText toolPath) kind)
   consoleFlush
 
 -- | Print streamed output in gray, restoring the terminal afterwards. When

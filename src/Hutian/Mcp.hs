@@ -8,6 +8,7 @@ module Hutian.Mcp
   ( discoverMcpServers
   , McpSessionCache
   , newMcpSessionCache
+  , McpToolOutcome (..)
   , callMcpTool
   , callMcpToolWithSessions
   ) where
@@ -40,6 +41,7 @@ import Hutian.Http.Error (trySync)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Mcp.Protocol
   ( McpError (..)
+  , McpToolOutcome (..)
   , decodeSsePayloads
   , mcpCallToolRequest
   , mcpErrorText
@@ -48,7 +50,7 @@ import Hutian.Mcp.Protocol
   , mcpListToolsRequest
   , mcpProtocolVersion
   , mcpToolFunctionName
-  , mcpToolResultText
+  , mcpToolOutcome
   , parseTools
   , protocolError
   , selectJsonRpcResponse
@@ -265,23 +267,22 @@ withServerLock cache server action = do
 -- | Call one discovered MCP tool with a fresh, non-persistent session cache.
 -- Callers that make several tool calls should keep an 'McpSessionCache' and use
 -- 'callMcpToolWithSessions'.
-callMcpTool :: McpServer -> McpTool -> Value -> IO (Either McpError String)
+callMcpTool :: McpServer -> McpTool -> Value -> IO (Either McpError McpToolOutcome)
 callMcpTool server tool arguments = do
   cache <- newMcpSessionCache
   callMcpToolWithSessions cache server tool arguments
 
--- | Call one discovered MCP tool and format its content as tool output. A
--- Streamable HTTP server answers 404 after it closes an idle session; in that
--- case a new handshake replaces the cached session and the call is retried once.
--- Calls to the same server run concurrently; only the session refresh is
--- serialized, so every caller that noticed the same stale session shares one
--- replacement.
+-- | Call one discovered MCP tool and return its typed outcome. A Streamable
+-- HTTP server answers 404 after it closes an idle session; in that case a new
+-- handshake replaces the cached session and the call is retried once. Calls to
+-- the same server run concurrently; only the session refresh is serialized, so
+-- every caller that noticed the same stale session shares one replacement.
 callMcpToolWithSessions
   :: McpSessionCache
   -> McpServer
   -> McpTool
   -> Value
-  -> IO (Either McpError String)
+  -> IO (Either McpError McpToolOutcome)
 callMcpToolWithSessions cache server tool arguments = do
   manager <- newManager tlsManagerSettings
   session <- lookupMcpSession cache server
@@ -309,7 +310,7 @@ callMcpToolWithSessions cache server tool arguments = do
 
     finish session value = do
       storeMcpSession cache server session
-      pure (mcpToolResultText value)
+      pure (mcpToolOutcome value)
 
     -- The MCP Streamable HTTP transport requires a client to start a new
     -- session when a request that carried a session id gets 404 Not Found.
