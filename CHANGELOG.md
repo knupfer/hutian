@@ -55,6 +55,12 @@ All notable changes to Hutian are documented here. The format follows
   keep a bounded tail in memory that is written to the per-job log on exit.
   Truncated capture output says so, and its result marker names the retained
   output rather than claiming a complete copy.
+- Tool names are validated when the configuration loads: subagents cannot shadow
+  built-ins or use the reserved `mcp__` prefix, and subagent names and MCP server
+  prefixes must be unique and prefix-free after sanitization. The validation
+  recurses into subagent and handler tools.
+- A successful MCP result handler now records its answer as a `tool.result`
+  transcript event instead of leaving the tool request unpaired.
 - Markdown thematic breaks now require one repeated marker character, so a
   mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
   `takeWidth` implementation instead of duplicating the width loop.

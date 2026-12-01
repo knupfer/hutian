@@ -523,7 +523,10 @@ runToolCallWithPlan runtime conversation call plan = do
               (toolRuntimeHandler runtime output serverName toolName config raw)
           case result of
             Left message -> finishError message
-            Right answer ->
+            Right answer -> do
+              -- The handler answer replaces the raw result, so it is also the
+              -- tool result recorded in the transcript.
+              recordToolResult ToolSucceeded answer
               pure (ToolsCompleted, appendToolResult (toolCallId call) answer conversation)
 
     -- Show a call before it runs. Approval-capable actions show their own label

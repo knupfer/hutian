@@ -90,15 +90,19 @@ building.
 - `subagent`: names mapped to subagents, each with a `model`, a `description`, a
   `systemPrompt`, and its own `tools`. Each is advertised as its own tool named
   after its configured name with only a `prompt` argument; its description is
-  the configured one, and it returns only its final answer. Names share the
-  tool namespace, so they must not collide with built-in or MCP tool names.
+  the configured one, and it returns only its final answer. Names are sanitized
+  into the model namespace; Hutian rejects duplicates, built-in shadowing, and
+  the reserved `mcp__` prefix when it loads the configuration.
 - `mcp`: names mapped to MCP servers. Hutian discovers each server's tools and
   advertises them as `mcp__<server>__<tool>` (prompts show
   `mcp.<server>.<tool>`). Each server has a `url`, a `policy`, and a `handlers`
-  map; see [Tool result handlers](#tool-result-handlers). Servers are
-  discovered concurrently, and a subagent or handler discovers its own servers
-  once per session. Calls to the same server share its session and run
-  concurrently; an expired session is refreshed once for all of them.
+  map; see [Tool result handlers](#tool-result-handlers). Server names must be
+  unique after sanitization, and no server's `mcp__<server>__` prefix may be a
+  prefix of another's, because a tool name can contain underscores that would
+  otherwise make two function names identical.
+  Servers are discovered concurrently, and a subagent or handler discovers its
+  own servers once per session. Calls to the same server share its session and
+  run concurrently; an expired session is refreshed once for all of them.
 
 When the model requests several tool calls in one assistant message, Hutian
 runs them concurrently but presents their output in request order, so the
@@ -352,9 +356,10 @@ The handler has no `name`; its input prompt is
 `mcp.<server>.<tool>.handler.ask`, nested under the tool call. When the agent
 calls `mcp__szmcp__zim_get` (shown as `mcp.szmcp.zim_get`), the raw result
 becomes the handler's entire prompt and only its answer is appended as the tool
-result. There is no separate `<tool>.output` block: the prompt body is shown
-under the handler label and follows tool-output visibility. Handlers can use
-real tools and their own MCP handlers; they never inherit the caller's.
+result and recorded in the transcript. There is no separate `<tool>.output`
+block: the prompt body is shown under the handler label and follows tool-output
+visibility. Handlers can use real tools and their own MCP handlers; they never
+inherit the caller's.
 
 The handler's `description` is appended to the tool description after a newline.
 An unknown handler is reported after discovery and ignored. Built-in tools and

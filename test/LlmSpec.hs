@@ -301,6 +301,30 @@ unitTests =
         promptExists <- doesFileExist promptPath
         assertBool "the model file should be removed" (not modelExists)
         assertBool "the system prompt file should be removed" (not promptExists)
+    , testCase "configuration load rejects a subagent that shadows a built-in" $
+        case
+            parseLlmSettingsWithFiles
+              [ ( "/run/subagents"
+                , "{\"shell\":{\"model\":\"m\",\"description\":\"D.\",\"systemPrompt\":\"\",\"tools\":{\"shell\":\"deny\",\"webfetch\":\"deny\",\"subagent\":{},\"mcp\":{}}}}"
+                )
+              ]
+              [ "--llama-url"
+              , "http://example.test/v1/chat/completions"
+              , "--model"
+              , "m"
+              , "--system-prompt"
+              , ""
+              , "--verbosity"
+              , "high"
+              , "--subagent-file"
+              , "/run/subagents"
+              ]
+          of
+            Left message ->
+              assertBool
+                "the conflict names the built-in"
+                ("built-in tool \"shell\"" `isInfixOf` message)
+            Right _ -> assertFailure "a shadowing subagent must be rejected"
     , testCase "parseLlmSettingsWithFiles reads a standalone subagent object" $
         parseLlmSettingsWithFiles
           [ ( "/run/subagents"

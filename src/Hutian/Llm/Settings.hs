@@ -44,6 +44,7 @@ import Hutian.Tool.Config
   , ToolConfig (..)
   , defaultToolConfig
   )
+import Hutian.Tool.Namespace (validateToolConfig)
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Verbosity (Verbosity (..), verbosityFromArgument)
 
@@ -347,6 +348,7 @@ settingsFrom url model systemPrompt socket verbosity tools = do
   validateLlmUrl url
   validateNonEmpty "--model" (unModelName model)
   maybe (Right ()) (validateNonEmpty "--llama-socket") socket
+  validateToolConfig tools
   pure (LlmSettings url model systemPrompt socket verbosity (toolCatalog tools))
 
 validateNonEmpty :: String -> String -> Either String ()

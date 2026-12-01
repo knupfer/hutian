@@ -14,6 +14,7 @@ module Hutian.Mcp.Protocol
   , mcpInitializedNotification
   , mcpListToolsRequest
   , mcpProtocolVersion
+  , mcpServerPrefix
   , mcpToolDefinition
   , mcpToolDisplayName
   , mcpToolFunctionName
@@ -122,11 +123,20 @@ mcpCallToolRequest identifier toolName arguments =
           ]
     ]
 
+-- | The model-facing prefix reserved for one MCP server. Every tool from that
+-- server starts with this prefix. Server prefixes must be prefix-free: if one
+-- prefix contains another, a tool name from the shorter server can complete the
+-- longer prefix and collide with a tool from that server.
+mcpServerPrefix :: String -> String
+mcpServerPrefix serverName =
+  "mcp__" ++ sanitizeName serverName ++ "__"
+
 -- | The model-facing name of one MCP tool. The server prefix avoids collisions
--- with built-in tools and with other MCP servers.
+-- with built-in tools and with other MCP servers once the configuration
+-- validation has made the prefixes prefix-free.
 mcpToolFunctionName :: String -> String -> String
 mcpToolFunctionName serverName toolName =
-  "mcp__" ++ sanitizeName serverName ++ "__" ++ sanitizeName toolName
+  mcpServerPrefix serverName ++ sanitizeName toolName
 
 -- | The dotted label used in prompts for one MCP tool. Display text keeps the
 -- server's real names; only the API-facing function name is sanitized. Control

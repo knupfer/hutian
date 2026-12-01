@@ -15,9 +15,11 @@ module Hutian.Tool
   , toolDefinitions
   , toolDefinitionsFor
   , toolDefinitionsText
+  , builtinToolNames
   , planTool
   , planToolWith
   , resolveTool
+  , subagentToolName
   ) where
 
 import Data.Aeson (Value (..), object, (.=))
@@ -362,6 +364,12 @@ builtinToolName BuiltinJobs = "jobs"
 builtinToolName BuiltinJobOutput = "job_output"
 builtinToolName BuiltinJobKill = "job_kill"
 builtinToolName BuiltinWebfetch = "webfetch"
+
+-- | Every name reserved by a built-in tool. The names stay reserved even when a
+-- policy disables the tool, so a later policy change cannot silently shadow a
+-- configured subagent.
+builtinToolNames :: [String]
+builtinToolNames = map builtinToolName [minBound .. maxBound]
 
 -- | Resolve the policy for a tool. 'Nothing' means the tool is not configured
 -- and must be refused before its arguments are inspected.

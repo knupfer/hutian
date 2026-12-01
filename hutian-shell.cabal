@@ -105,6 +105,7 @@ library
       Hutian.Tool.Config
       Hutian.Tool.Error
       Hutian.Tool.Exec
+      Hutian.Tool.Namespace
       Hutian.Tool.ResultText
       Hutian.Tool.Schema
       Hutian.Transcript

@@ -48,6 +48,7 @@ import Hutian.Tool.Config
   , defaultToolConfig
   )
 import Hutian.Tool.Exec (ToolRuntime (..), runToolCallsWith)
+import Hutian.Transcript.Recorder (closeTranscript, openTranscript)
 import Hutian.Verbosity (Verbosity (VerbosityNormal))
 import Network.Socket
   ( Family (AF_INET)
@@ -66,6 +67,7 @@ import Network.Socket
   , tupleToHostAddress
   )
 import Network.Socket.ByteString (recv, sendAll)
+import System.FilePath ((</>))
 import Test.Tasty
 import Test.Tasty.HUnit
 import TestSupport
@@ -217,7 +219,9 @@ tests =
                       }
               discovered <- discoverMcpServers (\_ -> pure ()) [server]
               received <- newIORef Nothing
-              base <- testToolRuntime directory jobs Nothing interactiveOutput
+              transcript <- openTranscript (directory </> "session")
+              base <-
+                testToolRuntime directory jobs (Just transcript) interactiveOutput
               withPseudoTerminalOutput $ \readOutput -> do
                 let runtime =
                       base
@@ -249,6 +253,17 @@ tests =
                   (not ("Found results" `isInfixOf` plain))
                 readIORef received >>= (@?= Just "Found results\n")
                 conversation @?= [ToolResultEntry "call-1" "handled\n"]
+              closeTranscript transcript
+              jsonl <- readFile (directory </> "session.jsonl")
+              assertBool
+                "the handler result is recorded"
+                ("\"type\":\"tool.result\"" `isInfixOf` jsonl)
+              assertBool
+                "the handler result keeps the dotted tool name"
+                ("\"name\":\"mcp.demo.search\"" `isInfixOf` jsonl)
+              assertBool
+                "the handler result is successful"
+                ("\"ok\":true" `isInfixOf` jsonl)
     , testCase "an MCP tool error bypasses its result handler" $
         withMcpUpstreamWithToolResult fakeToolErrorResult $ \port _ ->
           withTemporaryDirectory "hutian-mcp-error" $ \directory ->
