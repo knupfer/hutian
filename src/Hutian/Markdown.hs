@@ -371,9 +371,9 @@ renderMarkdownRows = go
                 case afterFence of
                   close : more -> ([close], more)
                   [] -> ([], [])
-           in styled (coloursFence colours) row
+           in renderFenceMarker context row
                 : highlightBody language body
-                ++ map (styled (coloursFence colours)) closing
+                ++ map (renderFenceMarker context) closing
                 ++ go remaining
         Nothing -> renderNormal context row : go rest
 
@@ -545,7 +545,11 @@ renderLineKind context kind line =
     colours = contextColours context
 
 renderFenceMarker :: MarkdownContext -> String -> String
-renderFenceMarker context = styled (coloursFence (contextColours context))
+renderFenceMarker context line =
+  Ansi.styleCode (coloursDelimiter (contextColours context))
+    ++ sanitize line
+    ++ Ansi.styleCode Ansi.normalIntensity
+    ++ restoreForeground (contextBase context)
 
 headingLevel :: String -> Maybe Int
 headingLevel line =
@@ -1025,6 +1029,7 @@ highlightInline context = go
     italicColour = Ansi.styleCode (coloursItalic colours)
     linkColour = Ansi.styleCode (coloursLink colours)
     latexStyle = dimCodeStyle (coloursScale colours) codeStyle
+    delimiterColour = Ansi.styleCode (coloursDelimiter colours)
 
     go input
       | Just (snippet, after) <- inlineLatex input =
@@ -1033,10 +1038,10 @@ highlightInline context = go
     go ('`' : rest) =
       case break (== '`') rest of
         (code, '`' : after) ->
-          codeColour
-            ++ "`"
+          faintMarkup "`"
+            ++ codeColour
             ++ sanitize code
-            ++ "`"
+            ++ faintMarkup "`"
             ++ restore
             ++ go after
         _ -> '`' : go rest
@@ -1055,12 +1060,13 @@ highlightInline context = go
         (text, ']' : '(' : after) ->
           case break (== ')') after of
             (url, ')' : more) ->
-              linkColour
-                ++ "["
+              faintMarkup "["
+                ++ linkColour
                 ++ sanitize text
-                ++ "]("
+                ++ faintMarkup "]("
+                ++ linkColour
                 ++ sanitize url
-                ++ ")"
+                ++ faintMarkup ")"
                 ++ linkOff base
                 ++ go more
             _ -> '[' : go rest
@@ -1073,14 +1079,24 @@ highlightInline context = go
     emphasis delimiter start end rest =
       case breakOn delimiter rest of
         Just (body, after) ->
-          start ++ delimiter ++ sanitize body ++ delimiter ++ end ++ go after
+          start
+            ++ faintMarkup delimiter
+            ++ start
+            ++ sanitize body
+            ++ faintMarkup delimiter
+            ++ end
+            ++ go after
         Nothing -> delimiter ++ go rest
 
+    -- | Draw a piece of markup in the faint foreground and drop back to normal
+    -- intensity, so the highlighted content after it keeps its own colours.
+    faintMarkup value =
+      delimiterColour ++ value ++ Ansi.styleCode Ansi.normalIntensity
+
     latexSnippetText snippet =
-      latexOpen snippet
+      faintMarkup (latexOpen snippet)
         ++ latexBodyText (latexBody snippet)
-        ++ restore
-        ++ latexClose snippet
+        ++ faintMarkup (latexClose snippet)
 
     latexBodyText body =
       case highlightLatexText latexStyle body of
@@ -1170,7 +1186,7 @@ data MarkdownColours = MarkdownColours
   { coloursBold :: Ansi.Style
   , coloursItalic :: Ansi.Style
   , coloursCode :: Ansi.Style
-  , coloursFence :: Ansi.Style
+  , coloursDelimiter :: Ansi.Style
   , coloursRule :: Ansi.Style
   , coloursQuote :: Ansi.Style
   , coloursMarker :: Ansi.Style
@@ -1192,7 +1208,7 @@ normalColours =
     { coloursBold = Ansi.bold <> Ansi.foreground (Ansi.rgb 249 226 175)
     , coloursItalic = Ansi.italic <> Ansi.foreground (Ansi.rgb 249 226 175)
     , coloursCode = Ansi.foreground (Ansi.rgb 166 227 161)
-    , coloursFence = Ansi.foreground (Ansi.rgb 166 227 161)
+    , coloursDelimiter = Ansi.faint <> Ansi.foreground (Ansi.rgb 127 132 156)
     , coloursRule = Ansi.faint <> Ansi.foreground (Ansi.rgb 127 132 156)
     , coloursQuote = Ansi.foreground (Ansi.rgb 147 153 178)
     , coloursMarker = Ansi.bold <> Ansi.foreground (Ansi.rgb 250 179 135)
@@ -1212,7 +1228,7 @@ darkenColours factor colours =
     { coloursBold = Ansi.darkenStyle factor (coloursBold colours)
     , coloursItalic = Ansi.darkenStyle factor (coloursItalic colours)
     , coloursCode = Ansi.darkenStyle factor (coloursCode colours)
-    , coloursFence = Ansi.darkenStyle factor (coloursFence colours)
+    , coloursDelimiter = Ansi.darkenStyle factor (coloursDelimiter colours)
     , coloursRule = Ansi.darkenStyle factor (coloursRule colours)
     , coloursQuote = Ansi.darkenStyle factor (coloursQuote colours)
     , coloursMarker = Ansi.darkenStyle factor (coloursMarker colours)

@@ -36,6 +36,26 @@ unitTests =
         assertBool "expected italic style" ("\ESC[3;38;2;249;226;175m" `isInfixOf` rendered)
         assertBool "expected code style" ("\ESC[38;2;166;227;161m" `isInfixOf` rendered)
         stripAnsi rendered @?= source
+    , testCase "highlighting delimiters are faint" $
+        mapM_
+          (\source -> do
+             let rendered = renderAll source
+             assertBool
+               ("expected the faint delimiter style: " ++ show source)
+               (delimiterStyle `isInfixOf` rendered)
+             stripAnsi rendered @?= source
+          )
+          [ "**bold**\n"
+          , "*italic*\n"
+          , "__strong__\n"
+          , "_em_\n"
+          , "~~gone~~\n"
+          , "`code`\n"
+          , "[text](https://example.test)\n"
+          , "$x + y$\n"
+          , "$$\\frac{a}{b}$$\n"
+          , "```\ncode\n```\n"
+          ]
     , testCase "inline LaTeX is highlighted as LaTeX source, not math" $ do
         let source = "Euler: $e^{i\\pi} + 1 = 0$.\n"
             rendered = renderAll source
@@ -236,7 +256,7 @@ unitTests =
         let lists = renderAll "* star\n+ plus\n2) paren\n"
             fence = renderAll "~~~\nbody\n~~~\n"
         assertBool "expected marker style" ("\ESC[1;38;2;250;179;135m" `isInfixOf` lists)
-        assertBool "expected fence marker style" ("\ESC[38;2;166;227;161m" `isInfixOf` fence)
+        assertBool "expected fence marker style" (delimiterStyle `isInfixOf` fence)
         assertBool "expected code body style" ("\ESC[38;2;166;227;161m" `isInfixOf` fence)
         stripAnsi lists @?= "* star\n+ plus\n2) paren\n"
         stripAnsi fence @?= "~~~\nbody\n~~~\n"
@@ -266,7 +286,7 @@ unitTests =
             normal = renderAll source
             dimmed = renderAllWith (DimMarkdown thinkingBase) source
         assertBool "dimmed fence differs from normal" (dimmed /= normal)
-        assertBool "dimmed fence markers" ("\ESC[38;2;100;136;97m" `isInfixOf` dimmed)
+        assertBool "dimmed fence markers" ("\ESC[2;38;2;76;79;94m" `isInfixOf` dimmed)
         assertBool "base colour is unchanged" (thinkingBase `isInfixOf` dimmed)
         stripAnsi dimmed @?= source
     , testCase "tables align columns and keep pipe separators" $ do
@@ -440,6 +460,9 @@ renderAllWidth = renderAllWithWidth NormalMarkdown
 
 thinkingBase :: String
 thinkingBase = "\ESC[38;2;130;130;130m"
+
+delimiterStyle :: String
+delimiterStyle = "\ESC[2;38;2;127;132;156m"
 
 latexFunctionStyle :: String
 latexFunctionStyle = "\ESC[38;2;239;239;143"
