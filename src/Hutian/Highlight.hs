@@ -5,6 +5,7 @@ module Hutian.Highlight
   , highlightLines
   , highlightShellLine
   , highlightJsonText
+  , highlightLatexText
   , sanitize
   , sanitizeChar
   , sanitizeOutput
@@ -98,6 +99,15 @@ highlightJsonText text =
   case highlightLines (dimCodeStyle Ansi.dimFactor codeStyle) "json" (lines text) of
     Just rendered | not (null rendered) -> intercalate "\n" rendered
     _ -> sanitizeOutput text
+
+-- | Highlight one LaTeX source snippet. The text is returned unchanged apart
+-- from ANSI styles; 'Nothing' means the snippet could not be tokenized, so the
+-- caller can fall back to its own styling.
+highlightLatexText :: Style -> String -> Maybe String
+highlightLatexText style text =
+  case highlightLines style "latex" [text] of
+    Just [rendered] -> Just rendered
+    _ -> Nothing
 
 -- | Replace control characters except tabs with spaces so terminal escape
 -- sequences cannot leak through.

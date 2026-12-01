@@ -7,6 +7,11 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Added
 
+- Inline LaTeX in model output is highlighted with the Skylighting LaTeX
+  lexer. `$...$`, `$$...$$`, `\(...\)`, and `\[...\]` snippets keep their
+  delimiters as plain text and lex only the body, so macros use the same
+  colours as a `latex` fenced block instead of the uniform math-mode colour.
+  Fenced code blocks keep their existing highlighting.
 - Markdown tables in streamed model output are aligned with pipe separators
   and wrapped to the terminal width. Tables are buffered until the next
   non-table line, support alignment markers, escaped pipes, and pipes inside

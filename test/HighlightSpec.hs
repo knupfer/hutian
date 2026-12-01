@@ -3,7 +3,15 @@
 module HighlightSpec (tests) where
 
 import Data.List (isInfixOf)
-import Hutian.Highlight (highlightJsonText, highlightShellLine, sanitizeOutput, sanitizeOutputBytes)
+import Data.Maybe (fromMaybe)
+import Hutian.Highlight
+  ( codeStyle
+  , highlightJsonText
+  , highlightLatexText
+  , highlightShellLine
+  , sanitizeOutput
+  , sanitizeOutputBytes
+  )
 import Test.Tasty
 import Test.Tasty.HUnit
 import TestSupport (stripAnsi)
@@ -36,4 +44,13 @@ tests =
         stripAnsi (highlightJsonText source) @?= source
     , testCase "invalid JSON falls back to sanitized text" $
         stripAnsi (highlightJsonText "{\"query\":\ESC[31m") @?= "{\"query\": [31m"
+    , testCase "LaTeX bodies gain syntax styles without changing their text" $ do
+        let source = "\\frac{x}{2}"
+            rendered = fromMaybe "" (highlightLatexText codeStyle source)
+        assertBool
+          "expected a LaTeX function style"
+          ("\ESC[38;2;239;239;143" `isInfixOf` rendered)
+        stripAnsi rendered @?= source
+    , testCase "tabs are preserved in LaTeX bodies" $
+        stripAnsi (fromMaybe "" (highlightLatexText codeStyle "x\t+ y")) @?= "x\t+ y"
     ]

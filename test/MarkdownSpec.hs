@@ -36,12 +36,89 @@ unitTests =
         assertBool "expected italic style" ("\ESC[3;38;2;249;226;175m" `isInfixOf` rendered)
         assertBool "expected code style" ("\ESC[38;2;166;227;161m" `isInfixOf` rendered)
         stripAnsi rendered @?= source
+    , testCase "inline LaTeX is highlighted as LaTeX source, not math" $ do
+        let source = "Euler: $e^{i\\pi} + 1 = 0$.\n"
+            rendered = renderAll source
+        assertBool
+          "expected the LaTeX function style"
+          (latexFunctionStyle `isInfixOf` rendered)
+        assertBool
+          "the math-mode colour should not paint the whole snippet"
+          (not (latexMathStyle `isInfixOf` rendered))
+        stripAnsi rendered @?= source
+    , testCase "all inline LaTeX delimiter forms use the LaTeX lexer" $
+        mapM_
+          (\source -> do
+             let rendered = renderAll source
+             assertBool
+               ("expected the LaTeX function style: " ++ show source)
+               (latexFunctionStyle `isInfixOf` rendered)
+             assertBool
+               ("the math-mode colour should be absent: " ++ show source)
+               (not (latexMathStyle `isInfixOf` rendered))
+             stripAnsi rendered @?= source
+          )
+          [ "inline $\\frac{x}{2}$\n"
+          , "display $$\\frac{x}{2}$$\n"
+          , "paren \\(\\frac{x}{2}\\)\n"
+          , "bracket \\[\\frac{x}{2}\\]\n"
+          ]
+    , testCase "LaTeX styling wins over emphasis markers" $ do
+        let source = "$\\alpha_1 + \\beta_2$\n"
+            rendered = renderAll source
+        assertBool
+          "expected the LaTeX function style"
+          (latexFunctionStyle `isInfixOf` rendered)
+        assertBool
+          "math underscores should not become italics"
+          (not ("\ESC[3;38;2;249;226;175m" `isInfixOf` rendered))
+        stripAnsi rendered @?= source
+    , testCase "dollar amounts and code spans are not LaTeX" $ do
+        let source = "It costs $5 and $10, or `\\frac{x}{2}`.\n"
+            rendered = renderAll source
+        assertBool
+          "ordinary dollars and code spans should not use LaTeX highlighting"
+          ( not (latexFunctionStyle `isInfixOf` rendered)
+              && not (latexMathStyle `isInfixOf` rendered)
+          )
+        stripAnsi rendered @?= source
+    , testCase "escaped dollar signs stay literal" $ do
+        let source = "\\$x\\$ and \\$5\n"
+            rendered = renderAll source
+        assertBool
+          "escaped dollars should not use LaTeX highlighting"
+          (not (latexFunctionStyle `isInfixOf` rendered))
+        stripAnsi rendered @?= source
+    , testCase "an incomplete LaTeX snippet waits for its closing delimiter" $ do
+        let (state1, output1) = renderMarkdown initialMarkdownState "value $\\alpha^"
+            (state2, output2) = renderMarkdown state1 "2$\n"
+            rendered = output1 ++ output2 ++ finishMarkdown state2
+        stripAnsi output1 @?= "value "
+        assertBool
+          "expected the LaTeX function style"
+          (latexFunctionStyle `isInfixOf` rendered)
+        stripAnsi rendered @?= "value $\\alpha^2$\n"
     , testCase "fenced code blocks stay highlighted across lines and chunks" $ do
         let (state1, output1) = renderMarkdown initialMarkdownState "```\ncode\n"
             (state2, output2) = renderMarkdown state1 "```\nafter\n"
             rendered = output1 ++ output2 ++ finishMarkdown state2
         stripAnsi rendered @?= "```\ncode\n```\nafter\n"
         assertBool "expected fence style" ("\ESC[38;2;166;227;161m" `isInfixOf` rendered)
+    , testCase "LaTeX delimiters in a plain fence stay on the code path" $ do
+        let source = "```\n$\\frac{a}{b}$\n```\n"
+            rendered = renderAll source
+        assertBool "expected the code body style" ("\ESC[38;2;166;227;161m" `isInfixOf` rendered)
+        assertBool
+          "inline LaTeX highlighting must not run inside a fence"
+          (not (latexFunctionStyle `isInfixOf` rendered))
+        stripAnsi rendered @?= source
+    , testCase "a latex fence still uses the LaTeX lexer" $ do
+        let source = "```latex\n\\frac{a}{b}\n```\n"
+            rendered = renderAll source
+        assertBool
+          "expected the LaTeX function style"
+          (latexFunctionStyle `isInfixOf` rendered)
+        stripAnsi rendered @?= source
     , testCase "plain prose streams its safe prefix before the newline" $ do
         let (state1, output1) = renderMarkdown initialMarkdownState "hel"
             (state2, output2) = renderMarkdown state1 "lo\n"
@@ -320,6 +397,14 @@ unitTests =
         assertBool "expected marker style" ("\ESC[1;38;2;250;179;135m" `isInfixOf` concat rendered)
         length rendered @?= length rows
         map stripAnsi rendered @?= rows
+    , testCase "input rows highlight inline LaTeX" $ do
+        let rows = ["$\\frac{x}{2}$", "plain"]
+            rendered = renderMarkdownRows rows
+        assertBool
+          "expected the LaTeX function style"
+          (latexFunctionStyle `isInfixOf` concat rendered)
+        length rendered @?= length rows
+        map stripAnsi rendered @?= rows
     , testCase "input rows keep fenced code highlighted across rows" $ do
         let rows = ["```", "main = putStrLn \"hi\"", "```", "after"]
             rendered = renderMarkdownRows rows
@@ -355,6 +440,12 @@ renderAllWidth = renderAllWithWidth NormalMarkdown
 
 thinkingBase :: String
 thinkingBase = "\ESC[38;2;130;130;130m"
+
+latexFunctionStyle :: String
+latexFunctionStyle = "\ESC[38;2;239;239;143"
+
+latexMathStyle :: String
+latexMathStyle = "\ESC[38;2;204;147;147"
 
 renderAllWith :: MarkdownFlavor -> String -> String
 renderAllWith flavor = renderAllWithWidth flavor defaultMarkdownWidth

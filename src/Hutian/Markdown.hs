@@ -31,7 +31,14 @@ import Data.List
 import Data.Maybe (isNothing)
 import qualified Data.Text as Text
 import qualified Hutian.Ansi as Ansi
-import Hutian.Highlight (codeStyle, dimCodeStyle, highlightLines, sanitize, sanitizeChar)
+import Hutian.Highlight
+  ( codeStyle
+  , dimCodeStyle
+  , highlightLatexText
+  , highlightLines
+  , sanitize
+  , sanitizeChar
+  )
 
 data MarkdownState = MarkdownState
   { markdownFence :: Maybe Fence
@@ -309,6 +316,9 @@ inlineStablePrefixLength = go 0
     go consumed input =
       case input of
         [] -> consumed
+        ('$' : _) -> goLatex consumed input
+        ('\\' : '(' : _) -> goLatex consumed input
+        ('\\' : '[' : _) -> goLatex consumed input
         '\\' : _ : rest -> go (consumed + 2) rest
         ['\\'] -> consumed
         '`' : rest ->
@@ -336,6 +346,11 @@ inlineStablePrefixLength = go 0
       case breakOn delimiter rest of
         Just (body, after) ->
           go (consumed + length body + 2 * delimiterLength) after
+        Nothing -> consumed
+
+    goLatex consumed input =
+      case inlineLatex input of
+        Just (snippet, after) -> go (consumed + latexSnippetLength snippet) after
         Nothing -> consumed
 
 -- | Highlight already-wrapped Markdown rows for a live editor. Every input row
@@ -1009,7 +1024,11 @@ highlightInline context = go
     boldColour = Ansi.styleCode (coloursBold colours)
     italicColour = Ansi.styleCode (coloursItalic colours)
     linkColour = Ansi.styleCode (coloursLink colours)
+    latexStyle = dimCodeStyle (coloursScale colours) codeStyle
 
+    go input
+      | Just (snippet, after) <- inlineLatex input =
+          latexSnippetText snippet ++ restore ++ go after
     go [] = ""
     go ('`' : rest) =
       case break (== '`') rest of
@@ -1056,6 +1075,68 @@ highlightInline context = go
         Just (body, after) ->
           start ++ delimiter ++ sanitize body ++ delimiter ++ end ++ go after
         Nothing -> delimiter ++ go rest
+
+    latexSnippetText snippet =
+      latexOpen snippet
+        ++ latexBodyText (latexBody snippet)
+        ++ restore
+        ++ latexClose snippet
+
+    latexBodyText body =
+      case highlightLatexText latexStyle body of
+        Just rendered -> rendered
+        Nothing -> codeColour ++ sanitize body
+
+-- | An inline LaTeX snippet split from its delimiters. Only the body is lexed,
+-- so the LaTeX lexer highlights the source instead of entering math mode and
+-- colouring the whole snippet with the uniform math token style.
+data LatexSnippet = LatexSnippet
+  { latexOpen :: String
+  , latexBody :: String
+  , latexClose :: String
+  }
+
+latexSnippetLength :: LatexSnippet -> Int
+latexSnippetLength snippet =
+  length (latexOpen snippet) + length (latexBody snippet) + length (latexClose snippet)
+
+-- | Consume an inline LaTeX snippet at the start of the input, returning its
+-- delimiters, body, and the remaining input. Supported forms are @$...$@,
+-- @$$...$$@, @\\(...\\)@, and @\\[...\\]@. An opening @$@ must be followed by
+-- a non-space, and its closing @$@ must not be preceded by a space, so ordinary
+-- prices are left alone.
+inlineLatex :: String -> Maybe (LatexSnippet, String)
+inlineLatex input =
+  case input of
+    '$' : '$' : rest -> snippet "$$" "$$" <$> breakOn "$$" rest
+    '$' : rest@(character : _)
+      | not (isSpace character) -> snippet "$" "$" <$> mathClose rest
+    '\\' : '(' : rest -> snippet "\\(" "\\)" <$> breakOn "\\)" rest
+    '\\' : '[' : rest -> snippet "\\[" "\\]" <$> breakOn "\\]" rest
+    _ -> Nothing
+  where
+    snippet open close (body, after) = (LatexSnippet open body close, after)
+
+-- | Find the closing @$@ of inline math. An escaped @\\$@ is skipped, and the
+-- closing delimiter must not follow whitespace. A code span is skipped so a
+-- @$@ inside one cannot close the math. A backslash or backtick at the end of
+-- the input is unresolved, because the next chunk could close it and change
+-- where the math ends.
+mathClose :: String -> Maybe (String, String)
+mathClose = go ""
+  where
+    go _ [] = Nothing
+    go _ ['\\'] = Nothing
+    go prefix ('\\' : character : rest) = go (character : '\\' : prefix) rest
+    go prefix@(previous : _) ('$' : rest)
+      | not (isSpace previous) = Just (reverse prefix, rest)
+    go _ ('$' : _) = Nothing
+    go prefix ('`' : rest) =
+      case break (== '`') rest of
+        (code, '`' : after) ->
+          go (reverse ('`' : code ++ "`") ++ prefix) after
+        _ -> Nothing
+    go prefix (character : rest) = go (character : prefix) rest
 
 breakOn :: String -> String -> Maybe (String, String)
 breakOn needle = go ""
