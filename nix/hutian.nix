@@ -304,7 +304,6 @@ let
         --verbosity ${escapeShellArg verbosity}
         --max-tool-result-bytes ${toString maxToolResultBytes}
         --shell-timeout-seconds ${toString shellTimeoutSeconds}
-        --model-shell ${escapeShellArg tools.shell}
         --tools-file /run/hutian-config/tools
       )
 

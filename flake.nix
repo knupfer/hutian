@@ -650,7 +650,6 @@
               "/bin/dumb-init"
               "--single-child"
               "--host-uds=open"
-              "--model-shell ask"
             ]
             ++ map (pattern: contains pattern (configFile probeLauncher "hutian-model")) [
               "probe-model"
@@ -738,15 +737,14 @@
             (contains "--dcache=0" nixDaemonLauncher)
           ];
 
-          model-shell-option = check "model-shell-option" [
-            (contains "--model-shell allow" allowedToolPolicyLauncher)
-            (contains "--model-shell ask" askToolPolicyLauncher)
-            (contains "--model-shell deny" deniedToolPolicyLauncher)
-            (omits "agent.tools.shell = \"deny\" must not grant the model's shell tool" "--model-shell allow"
-              deniedToolPolicyLauncher
-            )
+          tools-file-option = check "tools-file-option" [
             (contains "\"shell\":\"allow\"" (configFile allowedToolPolicyLauncher "hutian-tools"))
+            (contains "\"shell\":\"ask\"" (configFile askToolPolicyLauncher "hutian-tools"))
             (contains "\"shell\":\"deny\"" (configFile deniedToolPolicyLauncher "hutian-tools"))
+            (contains "--tools-file /run/hutian-config/tools" allowedToolPolicyLauncher)
+            (omits "the launcher must let the tools file decide the shell policy" "--model-shell"
+              allowedToolPolicyLauncher
+            )
             (contains "hutian-llm-relay" deniedToolPolicyLauncher)
           ];
 

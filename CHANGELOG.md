@@ -109,6 +109,8 @@ All notable changes to Hutian are documented here. The format follows
 - Removed the unused `shellOnlyCatalog`, the test-only stream-presenter
   constructors, and the now-redundant `mcpToolDefinition` and `objectField`
   wrappers. Tests use the typed constructors and the shared JSON field lookup.
+- The Nix launcher passes only `--tools-file` for tool policy instead of also
+  passing the redundant `--model-shell` flag.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,
