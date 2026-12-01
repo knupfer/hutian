@@ -78,6 +78,9 @@ All notable changes to Hutian are documented here. The format follows
   reused across turns. MCP startup now reports a failed `initialized`
   notification, and a failed session refresh includes both the refresh error and
   the original request failure.
+- Subagent answers and MCP result-handler answers now obey the same
+  model-visible byte budget as shell and web results. Truncated excerpts cut on
+  UTF-8 code-point boundaries instead of splitting a character.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

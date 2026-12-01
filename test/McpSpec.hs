@@ -294,6 +294,52 @@ tests =
               assertBool
                 "the handler result is successful"
                 ("\"ok\":true" `isInfixOf` jsonl)
+    , testCase "a result handler answer is capped and saved" $
+        withMcpUpstream $ \port _ ->
+          withTemporaryDirectory "hutian-mcp-handler-capped" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              let handler =
+                    AgentConfig
+                      { agentModel = "unused"
+                      , agentDescription = "unused"
+                      , agentSystemPrompt = "unused"
+                      , agentTools = defaultToolConfig
+                      }
+                  server =
+                    McpServerConfig
+                      { mcpServerName = "demo"
+                      , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                      , mcpServerPolicy = ToolAllow
+                      , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
+                      }
+              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
+              base <- testToolRuntime directory jobs Nothing silentOutput
+              let runtime =
+                    base
+                      { toolRuntimeMaxToolResultBytes = 128
+                      , toolRuntimeHandler =
+                          \_ _ _ _ _ _ -> pure (Right (replicate 400 'h'))
+                      }
+                  catalog =
+                    withMcpServers discovered
+                      (toolCatalog (defaultToolConfig {toolMcp = [server]}))
+              (_, conversation) <-
+                runToolCallsWith
+                  runtime
+                  catalog
+                  emptyConversation
+                  [ToolCall "call-1" "mcp__demo__search" "{\"query\":\"haskell\"}"]
+              case conversation of
+                [ToolResultEntry "call-1" text] -> do
+                  assertBool
+                    "the handler result carries a marker"
+                    ("[output truncated:" `isInfixOf` text)
+                  assertBool
+                    "the marker names the complete output"
+                    ("complete output: " `isInfixOf` text)
+                other ->
+                  assertFailure
+                    ("unexpected result count: " ++ show (length other))
     , testCase "an MCP tool error bypasses its result handler" $
         withMcpUpstreamWithToolResult fakeToolErrorResult $ \port _ ->
           withTemporaryDirectory "hutian-mcp-error" $ \directory ->

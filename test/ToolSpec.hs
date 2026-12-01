@@ -350,6 +350,33 @@ tests =
               other ->
                 assertFailure
                   ("unexpected result count: " ++ show (length other))
+    , testCase "a subagent answer is capped and saved" $
+        withTemporaryDirectory "hutian-subagent-capped" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            base <- testToolRuntime directory jobs Nothing silentOutput
+            let runtime =
+                  base
+                    { toolRuntimeMaxToolResultBytes = 128
+                    , toolRuntimeSubagent =
+                        \_ _ _ _ -> pure (Right (replicate 400 's'))
+                    }
+            (_, conversation) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolSubagent = [cheapAgent]}))
+                emptyConversation
+                [subagentCallWith "call-1" "task"]
+            case resultTexts conversation of
+              [text] -> do
+                assertBool
+                  "the subagent result carries a marker"
+                  ("[output truncated:" `isInfixOf` text)
+                assertBool
+                  "the marker names the complete output"
+                  ("complete output: " `isInfixOf` text)
+              other ->
+                assertFailure
+                  ("unexpected result count: " ++ show (length other))
     , testCase "an interrupt cancels a running shell command" $
         withTemporaryDirectory "hutian-tool-interrupt" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do

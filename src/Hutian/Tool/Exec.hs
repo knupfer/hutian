@@ -564,9 +564,6 @@ runToolCallWithPlan runtime conversation call plan = do
 
     aborted = finishWith ToolFailed ToolsAborted False abortedToolMessage
 
-    finish :: Either String String -> IO (ToolRun, Conversation)
-    finish = either finishError finishRaw
-
     finishError = finishWith ToolFailed ToolsCompleted True
 
     -- | A failed result that is not copied to the diagnostics stream: a
@@ -602,9 +599,11 @@ runToolCallWithPlan runtime conversation call plan = do
             Left message -> finishError message
             Right answer -> do
               -- The handler answer replaces the raw result, so it is also the
-              -- tool result recorded in the transcript.
-              recordToolResult ToolSucceeded answer
-              pure (ToolsCompleted, appendToolResult (toolCallId call) answer conversation)
+              -- tool result recorded in the transcript and is subject to the
+              -- same model-visible budget.
+              (text, _) <- limitResult runtime answer
+              recordToolResult ToolSucceeded text
+              pure (ToolsCompleted, appendToolResult (toolCallId call) text conversation)
 
     executeAction action =
       case toolRuntimeInterrupt runtime of
@@ -711,7 +710,11 @@ runToolCallWithPlan runtime conversation call plan = do
         outputSubagentCursor
           output
           (toolRuntimeSubagent runtime output (toolRuntimeRecord runtime) agent prompt)
-      finish result
+      case result of
+        Left message -> finishError message
+        Right answer -> do
+          (text, _) <- limitResult runtime answer
+          finishRaw text
 
     runMcpTool server tool arguments = do
       let localName = mcpToolName tool

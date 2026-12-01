@@ -54,6 +54,15 @@ tests =
           truncated @?= True
           assertBool "the excerpt is text" (not (null text))
           assertBool "the marker is present" ("[output truncated:" `isInfixOf` text)
+    , testCase "a truncation boundary never splits a UTF-8 character" $
+        withTemporaryDirectory "hutian-result" $ \directory -> do
+          let full = replicate 100 '🚀' ++ "x"
+          (text, truncated) <- limitResultText directory 53 full
+          truncated @?= True
+          assertBool "the excerpt keeps multibyte text" ('🚀' `elem` text)
+          assertBool
+            "the excerpt contains no replacement characters"
+            ('\xfffd' `notElem` text)
     ]
   where
     outputPath = outputPathFor "complete"
