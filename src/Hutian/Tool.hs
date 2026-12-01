@@ -47,7 +47,7 @@ import Hutian.Jobs
   , waitSeconds
   , waitSecondsValue
   )
-import Hutian.Mcp.Protocol (mcpToolDefinition, mcpToolFunctionName, sanitizeName)
+import Hutian.Mcp.Protocol (mcpFunctionTool, mcpToolFunctionName, sanitizeName)
 import Hutian.Policy (ToolPolicy (..), toolPolicyAdvertised)
 import Hutian.Tool.Catalog
   ( McpServer (..)
@@ -68,7 +68,13 @@ import Hutian.Tool.Config
   , handlerConfigFor
   )
 import Hutian.Tool.Error (toolError)
-import Hutian.Tool.Schema (functionTool, integerProperty, stringProperty)
+import Hutian.Tool.Schema
+  ( FunctionTool (..)
+  , functionTool
+  , functionToolValue
+  , integerProperty
+  , stringProperty
+  )
 
 -- | Whether a shell command should block the current turn or run as a job.
 data CommandMode
@@ -139,12 +145,13 @@ toolDefinitionsText catalog =
 -- | The tools advertised to the model. They stay together in one module so the
 -- request body and the call planner cannot drift apart.
 toolDefinitionsFor :: ToolCatalog -> [Value]
-toolDefinitionsFor catalog =
-  shellTools
-    ++ webfetchTools
-    ++ subagentDefinitions
-    ++ mcpTools
+toolDefinitionsFor catalog = map functionToolValue definitions
   where
+    definitions =
+      shellTools
+        ++ webfetchTools
+        ++ subagentDefinitions
+        ++ mcpTools
     shellTools
       | toolPolicyAdvertised (catalogShell catalog) =
           [ commandTool "shell" shellDescription
@@ -164,42 +171,22 @@ toolDefinitionsFor catalog =
           [ appendHandlerDescription
               (mcpToolName tool)
               (mcpServerHandlersOf server)
-              (mcpToolDefinition (mcpServerNameOf server) tool)
+              (mcpFunctionTool (mcpServerNameOf server) tool)
           | tool <- mcpServerTools server
           ]
       | otherwise = []
 
 -- | Append the result handler's description to a tool definition. The extra
 -- line tells the main model that the raw result is processed before it sees it.
-appendHandlerDescription :: String -> HandlerConfigs -> Value -> Value
+appendHandlerDescription :: String -> HandlerConfigs -> FunctionTool -> FunctionTool
 appendHandlerDescription toolName handlers definition =
   case handlerConfigFor toolName handlers of
     Nothing -> definition
-    Just config -> mapFunctionDescription (\description -> description ++ suffix config) definition
-  where
-    suffix config = "\n" ++ agentDescription config
-
-mapFunctionDescription :: (String -> String) -> Value -> Value
-mapFunctionDescription f (Object fields) =
-  case KeyMap.lookup "function" fields of
-    Just (Object function) ->
-      case KeyMap.lookup "description" function of
-        Just (String description) ->
-          Object
-            ( KeyMap.insert
-                "function"
-                ( Object
-                    ( KeyMap.insert
-                        "description"
-                        (String (Text.pack (f (Text.unpack description))))
-                        function
-                    )
-                )
-                fields
-            )
-        _ -> Object fields
-    _ -> Object fields
-mapFunctionDescription _ value = value
+    Just config ->
+      definition
+        { functionToolDescription =
+            functionToolDescription definition ++ "\n" ++ agentDescription config
+        }
 
 shellDescription :: String
 shellDescription =
@@ -224,7 +211,7 @@ backgroundDescription =
     ++ "Use this for servers, watchers, and long builds that should not block the "
     ++ "turn."
 
-jobsTool :: Value
+jobsTool :: FunctionTool
 jobsTool =
   functionTool
     "jobs"
@@ -233,7 +220,7 @@ jobsTool =
     )
     (object [ "type" .= ("object" :: String)])
 
-jobOutputTool :: Value
+jobOutputTool :: FunctionTool
 jobOutputTool =
   functionTool
     "job_output"
@@ -260,7 +247,7 @@ jobOutputTool =
         ]
     )
 
-jobKillTool :: Value
+jobKillTool :: FunctionTool
 jobKillTool =
   functionTool
     "job_kill"
@@ -278,7 +265,7 @@ jobKillTool =
         ]
     )
 
-webfetchTool :: Value
+webfetchTool :: FunctionTool
 webfetchTool =
   functionTool
     "webfetch"
@@ -296,7 +283,7 @@ webfetchTool =
         ]
     )
 
-subagentTool :: SubagentConfig -> Value
+subagentTool :: SubagentConfig -> FunctionTool
 subagentTool agent =
   functionTool
     (subagentToolName agent)
@@ -315,7 +302,7 @@ subagentTool agent =
 subagentToolName :: SubagentConfig -> String
 subagentToolName = sanitizeName . subagentName
 
-commandTool :: String -> String -> Value
+commandTool :: String -> String -> FunctionTool
 commandTool name description =
   functionTool
     name

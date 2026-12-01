@@ -1,25 +1,39 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | JSON schema builders shared by built-in and MCP tool definitions, so every
--- advertised function has the same shape.
+-- advertised function has the same shape. The typed record lets callers adjust
+-- a definition without walking nested 'Value' objects.
 module Hutian.Tool.Schema
-  ( functionTool
+  ( FunctionTool (..)
+  , functionTool
+  , functionToolValue
   , integerProperty
   , stringProperty
   ) where
 
 import Data.Aeson (Value, object, (.=))
 
--- | An OpenAI-compatible function tool definition.
-functionTool :: String -> String -> Value -> Value
-functionTool name description parameters =
+-- | One OpenAI-compatible function tool before it is encoded for a request.
+data FunctionTool = FunctionTool
+  { functionToolName :: String
+  , functionToolDescription :: String
+  , functionToolParameters :: Value
+  }
+  deriving stock (Eq, Show)
+
+functionTool :: String -> String -> Value -> FunctionTool
+functionTool = FunctionTool
+
+-- | Encode a function tool in the shape the model API expects.
+functionToolValue :: FunctionTool -> Value
+functionToolValue tool =
   object
     [ "type" .= ("function" :: String)
     , "function" .=
         object
-          [ "name" .= (name :: String)
-          , "description" .= (description :: String)
-          , "parameters" .= parameters
+          [ "name" .= functionToolName tool
+          , "description" .= functionToolDescription tool
+          , "parameters" .= functionToolParameters tool
           ]
     ]
 
