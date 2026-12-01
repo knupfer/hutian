@@ -8,13 +8,14 @@ module Hutian.Tool.Catalog.Cache
   ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
+import Data.ByteString (ByteString)
 import qualified Data.Map.Strict as Map
 import Hutian.Tool.Catalog (ToolCatalog)
 
 -- | One discovered catalog per key. The outer lock only guards the key table,
 -- so different agents still discover their servers concurrently.
 newtype ToolCatalogCache =
-  ToolCatalogCache (MVar (Map.Map String (MVar (Maybe ToolCatalog))))
+  ToolCatalogCache (MVar (Map.Map ByteString (MVar (Maybe ToolCatalog))))
 
 newToolCatalogCache :: IO ToolCatalogCache
 newToolCatalogCache = ToolCatalogCache <$> newMVar Map.empty
@@ -22,7 +23,7 @@ newToolCatalogCache = ToolCatalogCache <$> newMVar Map.empty
 -- | Return the catalog cached under the key, discovering it once. The slot is
 -- locked while the loader runs, so concurrent first calls for one key share a
 -- single discovery. A loader exception leaves the slot empty for a later retry.
-cachedToolCatalog :: ToolCatalogCache -> String -> IO ToolCatalog -> IO ToolCatalog
+cachedToolCatalog :: ToolCatalogCache -> ByteString -> IO ToolCatalog -> IO ToolCatalog
 cachedToolCatalog (ToolCatalogCache cache) key load = do
   slot <-
     modifyMVar cache $ \catalogs ->

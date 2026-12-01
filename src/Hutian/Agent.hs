@@ -10,6 +10,8 @@ module Hutian.Agent
   ) where
 
 import Control.Monad (unless, when)
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy as BL
 import Data.Char (isSpace)
 import Data.Maybe (fromMaybe)
 import Hutian.Command (TerminalInput (..), classifyTerminalInput)
@@ -308,12 +310,15 @@ runAgent env output record parent presentation agentName agent prompt = do
   -- The name is only unique within one tool namespace. Nested configurations
   -- may reuse it, so the cached catalog is keyed by the agent's tools as well;
   -- otherwise the second agent would inherit the first agent's policies and
-  -- discovered MCP servers.
+  -- discovered MCP servers. Encoding the whole identity avoids relying on a
+  -- derived 'Show' text.
   let agentKind =
         case presentation of
           SubagentPromptPresentation -> "subagent"
           HandlerPromptPresentation _ -> "handler"
-      toolKey = agentKind ++ ":" ++ agentName ++ ":" ++ show (agentTools agent)
+      toolKey =
+        BL.toStrict
+          (Aeson.encode (agentKind, agentName, agentTools agent))
   tools <-
     cachedToolCatalog
       (envToolCatalogs env)

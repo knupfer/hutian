@@ -363,25 +363,45 @@ builtinToolName BuiltinWebfetch = "webfetch"
 builtinToolNames :: [String]
 builtinToolNames = map builtinToolName [minBound .. maxBound]
 
--- | Resolve the policy for a tool. 'Nothing' means the tool is not configured
--- and must be refused before its arguments are inspected.
-policyFor :: ToolCatalog -> ToolRef -> Maybe ToolPolicy
-policyFor catalog (BuiltinRef tool) =
-  case tool of
-    BuiltinWebfetch -> Just (catalogWebfetch catalog)
-    _ -> Just (catalogShell catalog)
-policyFor _ (SubagentRef _) = Just ToolAllow
-policyFor _ (McpRef server _) = Just (mcpServerPolicyOf server)
+-- | Resolve whether a tool may run. A configured subagent is always allowed;
+-- built-ins and MCP tools carry their configured policy. A denial keeps the
+-- message the model sees, so planning does not need a total 'ToolPolicy' with
+-- an unreachable denied branch.
+data ToolAccess
+  = ToolAllowed AllowedPolicy
+  | ToolDenied String
 
-disabledText :: ToolRef -> String
-disabledText (BuiltinRef tool) =
+-- | A policy that permits use. 'ToolDeny' is represented by 'ToolDenied'.
+data AllowedPolicy
+  = PolicyAsk
+  | PolicyAllow
+  deriving stock (Eq, Show)
+
+accessFor :: ToolCatalog -> ToolRef -> ToolAccess
+accessFor catalog (BuiltinRef tool) =
+  accessWith (builtinPolicy catalog tool) (builtinDisabledText tool)
+accessFor _ (SubagentRef _) = ToolAllowed PolicyAllow
+accessFor _ (McpRef server _) =
+  accessWith
+    (mcpServerPolicyOf server)
+    ("the MCP server " ++ mcpServerNameOf server ++ " is disabled")
+
+accessWith :: ToolPolicy -> String -> ToolAccess
+accessWith ToolDeny message = ToolDenied message
+accessWith ToolAsk _ = ToolAllowed PolicyAsk
+accessWith ToolAllow _ = ToolAllowed PolicyAllow
+
+builtinPolicy :: ToolCatalog -> BuiltinTool -> ToolPolicy
+builtinPolicy catalog tool =
+  case tool of
+    BuiltinWebfetch -> catalogWebfetch catalog
+    _ -> catalogShell catalog
+
+builtinDisabledText :: BuiltinTool -> String
+builtinDisabledText tool =
   case tool of
     BuiltinWebfetch -> "the model webfetch tool is disabled"
     _ -> "the model shell tools are disabled"
-disabledText (SubagentRef agent) =
-  "the model subagent " ++ subagentName agent ++ " is disabled"
-disabledText (McpRef server _) =
-  "the MCP server " ++ mcpServerNameOf server ++ " is disabled"
 
 -- | Resolve every configured tool and the request into an action. Unknown
 -- tools, malformed arguments, empty values, and a denied policy all become a
@@ -392,20 +412,18 @@ planToolWith catalog call =
   case resolveTool catalog (toolCallName call) of
     Nothing -> PlanRefuse (toolError ("unknown tool: " ++ toolCallName call))
     Just ref ->
-      case policyFor catalog ref of
-        Just policy
-          | policy /= ToolDeny ->
-              case decodeToolAction ref call of
-                Left message -> PlanRefuse (toolError message)
-                Right action -> PlanExecute (approvalFor policy action) action
-        _ -> PlanRefuse (toolError (disabledText ref))
+      case accessFor catalog ref of
+        ToolDenied message -> PlanRefuse (toolError message)
+        ToolAllowed policy ->
+          case decodeToolAction ref call of
+            Left message -> PlanRefuse (toolError message)
+            Right action -> PlanExecute (approvalFor policy action) action
 
-approvalFor :: ToolPolicy -> ToolAction -> Approval
-approvalFor ToolAsk action
+approvalFor :: AllowedPolicy -> ToolAction -> Approval
+approvalFor PolicyAsk action
   | actionRequiresApproval action = AskUser
   | otherwise = RunNow
-approvalFor ToolAllow _ = RunNow
-approvalFor ToolDeny _ = RunNow
+approvalFor PolicyAllow _ = RunNow
 
 -- | Whether an interactive @ask@ policy should ask before this action. Keeping
 -- this exhaustive prevents a newly added action from silently defaulting to the

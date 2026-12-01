@@ -84,6 +84,10 @@ All notable changes to Hutian are documented here. The format follows
 - Captured command output keeps stdout and stderr chunks in read order, so the
   model and terminal see interleaved output instead of all stdout followed by
   all stderr. Each stream still keeps its own bounded newest bytes.
+- Tool planning now represents allowed and denied access explicitly, removing
+  the unreachable policy branch for configured subagents. Catalog caching keys
+  on a canonical encoding of the agent's identity and tools instead of derived
+  `Show` text.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,
