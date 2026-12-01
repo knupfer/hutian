@@ -6,7 +6,7 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.List (dropWhileEnd, isInfixOf)
 import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath ((</>))
-import Hutian.Tool.ResultText (limitResultText)
+import Hutian.Tool.ResultText (limitResultText, limitResultTextRetained)
 import Test.Tasty
 import Test.Tasty.HUnit
 import TestSupport (withTemporaryDirectory)
@@ -34,6 +34,16 @@ tests =
           path <- outputPath text
           doesFileExist path >>= (@?= True)
           BS8.readFile path >>= (@?= BS8.pack full)
+    , testCase "a retained capture says the file holds the retained text" $
+        withTemporaryDirectory "hutian-result" $ \directory -> do
+          let full = replicate 500 'a' ++ replicate 500 'z'
+          (text, truncated) <- limitResultTextRetained directory 100 full
+          truncated @?= True
+          assertBool
+            "marker names the retained output"
+            ("retained output: " `isInfixOf` text)
+          path <- outputPathFor "retained" text
+          doesFileExist path >>= (@?= True)
     , testCase "cutting a multibyte result still produces text" $
         withTemporaryDirectory "hutian-result" $ \directory -> do
           let full =
@@ -46,10 +56,12 @@ tests =
           assertBool "the marker is present" ("[output truncated:" `isInfixOf` text)
     ]
   where
-    outputPath text =
-      case [line | line <- lines text, "complete output: " `isInfixOf` line] of
+    outputPath = outputPathFor "complete"
+
+    outputPathFor completeness text =
+      case [line | line <- lines text, (completeness ++ " output: ") `isInfixOf` line] of
         markerLine : _ ->
           case reverse (words markerLine) of
             word : _ -> pure (dropWhileEnd (== ']') word)
             [] -> assertFailure "the marker has no path word"
-        [] -> assertFailure ("no complete-output path in " ++ text)
+        [] -> assertFailure ("no " ++ completeness ++ "-output path in " ++ text)

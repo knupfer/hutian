@@ -51,6 +51,10 @@ All notable changes to Hutian are documented here. The format follows
 - An MCP result with `isError` is a typed `McpToolFailed` outcome: it bypasses
   result handlers and is recorded as a failed tool result instead of a
   successful one.
+- Foreground shell capture keeps at most 4 MiB per stream, and running job logs
+  keep a bounded tail in memory that is written to the per-job log on exit.
+  Truncated capture output says so, and its result marker names the retained
+  output rather than claiming a complete copy.
 - Markdown thematic breaks now require one repeated marker character, so a
   mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
   `takeWidth` implementation instead of duplicating the width loop.

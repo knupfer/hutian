@@ -216,7 +216,7 @@ shellDescription =
     ++ "paths or combine steps such as cd dir && cmd in one command. "
     ++ "A command that runs past the configured timeout is stopped; use "
     ++ "shell_background for long-running work. "
-    ++ "A large result is trimmed and names a file with the complete output."
+    ++ "A large result is trimmed and names a file with the retained output."
 
 backgroundDescription :: String
 backgroundDescription =

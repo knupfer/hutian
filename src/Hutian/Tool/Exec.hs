@@ -106,7 +106,11 @@ import Hutian.Tool.Config
   , handlerConfigFor
   )
 import Hutian.Tool.Error (toolError)
-import Hutian.Tool.ResultText (defaultMaxToolResultBytes, limitResultText)
+import Hutian.Tool.ResultText
+  ( defaultMaxToolResultBytes
+  , limitResultText
+  , limitResultTextRetained
+  )
 import Hutian.Transcript
   ( ToolOutcome (..)
   , ToolResult (..)
@@ -574,6 +578,7 @@ runToolCallWithPlan runtime conversation call plan = do
             Right shellResult -> do
               let captured = shellResultOutput shellResult
                   timedOut = shellResultTimedOut shellResult
+                  captureTruncated = capturedTruncated captured
                   message
                     | timedOut =
                         toolError
@@ -583,9 +588,12 @@ runToolCallWithPlan runtime conversation call plan = do
                               ++ shellResultText shellResult
                           )
                     | otherwise = shellResultText shellResult
-              (text, truncated) <- limitResult runtime message
+              (text, truncated) <-
+                if captureTruncated
+                  then limitResultRetained runtime message
+                  else limitResult runtime message
               when showOutputBody $
-                if timedOut || truncated
+                if timedOut || truncated || captureTruncated
                   then present (PresentTextBlock text)
                   else present (PresentCapturedOutput captured)
               if timedOut then finishFailure text else finishRaw text
@@ -729,6 +737,13 @@ executeShellTool limitSeconds workingDirectory command = do
 limitResult :: ToolRuntime -> String -> IO (String, Bool)
 limitResult runtime =
   limitResultText
+    (jobSessionDirectory (toolRuntimeJobs runtime))
+    (toolRuntimeMaxToolResultBytes runtime)
+
+-- | Apply the result budget to text whose capture already dropped older bytes.
+limitResultRetained :: ToolRuntime -> String -> IO (String, Bool)
+limitResultRetained runtime =
+  limitResultTextRetained
     (jobSessionDirectory (toolRuntimeJobs runtime))
     (toolRuntimeMaxToolResultBytes runtime)
 

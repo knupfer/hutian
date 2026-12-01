@@ -2,11 +2,13 @@ module ShellSpec (tests) where
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
+import Data.List (isInfixOf)
 import Hutian.Highlight (sanitizeOutputBytes)
 import Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
   , executableCommands
+  , maxCapturedStreamBytes
   , runShellCommand
   , runShellCommandCaptured
   , runShellCommandCapturedFor
@@ -56,6 +58,19 @@ tests =
         case result of
           Left message -> assertFailure message
           Right captured -> capturedOutputText captured @?= "\65533"
+    , testCase "runShellCommandCaptured keeps only the newest bytes when large" $ do
+        let produced = show (maxCapturedStreamBytes + 1024)
+        result <- runShellCommandCaptured "/" ("yes x | head -c " ++ produced)
+        case result of
+          Left message -> assertFailure message
+          Right captured -> do
+            capturedTruncated captured @?= True
+            assertBool
+              "captured stdout must stay within the budget"
+              (BS.length (capturedStdout captured) <= maxCapturedStreamBytes)
+            assertBool
+              "the result says the capture was truncated"
+              ("output capture truncated" `isInfixOf` capturedOutputText captured)
     , testCase "runShellCommandCapturedFor stops a hung command" $ do
         result <-
           timeout

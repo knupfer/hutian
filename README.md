@@ -213,15 +213,18 @@ In `"ask"` mode an `approve` prompt appears with `[y] Yes` and `[n] No`; only
 Shell, webfetch, and MCP results are capped at `output.maxToolResultBytes`
 (default 8192) before they reach the model. A capped result keeps the first
 quarter and last three quarters of the budget and carries a marker naming a
-private file under the session's job directory that holds the complete output;
-the shell tool can read the rest from there.
+private file under the session's job directory that holds the retained output;
+the shell tool can read the rest from there. Foreground command capture keeps at
+most 4 MiB per stream. If that capture budget is exceeded, the result says so
+and the marker names the retained tail rather than the complete command output.
 
 A foreground `shell` command stops after `agent.shellTimeoutSeconds` (default
 300). On timeout or Ctrl+C the command's process group is terminated, and a
 timeout result contains the output collected so far.
 
 Background jobs (`shell_background`) return a job id immediately; stdin is
-closed and stdout/stderr go to a per-job log. `jobs` lists them, `job_output`
+closed. A bounded live tail of stdout/stderr is kept in memory and written to
+the per-job log when the job's shell exits. `jobs` lists them, `job_output`
 prints the end of a log (50 lines by default, at most 500) and can wait up to 30
 seconds for a running job to finish first, and `job_kill` stops the process
 group, including children left behind by an exited shell. Finished jobs are

@@ -4,6 +4,7 @@
 module Hutian.Tool.ResultText
   ( defaultMaxToolResultBytes
   , limitResultText
+  , limitResultTextRetained
   ) where
 
 import Control.Exception (IOException, catch, finally)
@@ -23,11 +24,20 @@ defaultMaxToolResultBytes = 8 * 1024
 
 -- | Cap a tool result for the model and display. Returns the text to use and
 -- whether it was truncated. A truncated result keeps the first quarter and the
--- last three quarters of the budget as an excerpt, and its complete text is
+-- last three quarters of the budget as an excerpt, and the retained text is
 -- written to a file under the given session directory. The marker line that
 -- names the file is not counted against the budget.
 limitResultText :: FilePath -> Int -> String -> IO (String, Bool)
-limitResultText directory limit text
+limitResultText = limitResultTextWith "complete"
+
+-- | Like 'limitResultText', for an earlier capture that already dropped bytes.
+-- The marker says the saved file holds the retained text rather than the whole
+-- command output.
+limitResultTextRetained :: FilePath -> Int -> String -> IO (String, Bool)
+limitResultTextRetained = limitResultTextWith "retained"
+
+limitResultTextWith :: String -> FilePath -> Int -> String -> IO (String, Bool)
+limitResultTextWith completeness directory limit text
   | limit <= 0 = pure (text, False)
   | total <= limit = pure (text, False)
   | otherwise = do
@@ -38,7 +48,7 @@ limitResultText directory limit text
           tailBytes = BS.drop (total - tailBudget) bytes
           excerpt =
             decode headBytes
-              ++ marker total headBudget tailBudget written
+              ++ marker completeness total headBudget tailBudget written
               ++ decode tailBytes
       pure (excerpt, True)
   where
@@ -47,8 +57,8 @@ limitResultText directory limit text
 
     decode = Text.unpack . TextEncoding.decodeUtf8With lenientDecode
 
-marker :: Int -> Int -> Int -> Maybe FilePath -> String
-marker total headBudget tailBudget written =
+marker :: String -> Int -> Int -> Int -> Maybe FilePath -> String
+marker completeness total headBudget tailBudget written =
   "\n[output truncated: "
     ++ show total
     ++ " bytes total, "
@@ -58,14 +68,14 @@ marker total headBudget tailBudget written =
     ++ " and last "
     ++ show tailBudget
     ++ " bytes; "
-    ++ complete
+    ++ saved
     ++ "]\n"
   where
     omitted = total - headBudget - tailBudget
-    complete =
+    saved =
       case written of
-        Just path -> "complete output: " ++ path
-        Nothing -> "complete output could not be saved"
+        Just path -> completeness ++ " output: " ++ path
+        Nothing -> completeness ++ " output could not be saved"
 
 -- | Write the whole result to a private file and return its path. A failed
 -- write leaves the model with the excerpt rather than failing the tool.

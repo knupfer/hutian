@@ -10,6 +10,7 @@ module Hutian.Shell
   , capturedStreamsText
   , defaultShellTimeoutSeconds
   , executableCommands
+  , maxCapturedStreamBytes
   , runShellCommand
   , runShellCommandCaptured
   , runShellCommandCapturedFor
@@ -28,9 +29,15 @@ import Control.Concurrent
 import Control.Exception (IOException, catch, finally, onException, try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust)
+import Hutian.Buffer
+  ( BoundedBytes
+  , appendBoundedBytes
+  , newBoundedBytes
+  , readBoundedBytes
+  )
 import Hutian.Json (decodeUtf8Lenient)
 import System.Directory
   ( doesDirectoryExist
@@ -60,13 +67,22 @@ import System.Timeout (timeout)
 
 -- | Captured output before UTF-8 decoding. Keeping bytes lets a caller format
 -- large results for the terminal without a 'String' round trip, and decode only
--- once for the model.
+-- once for the model. Each stream keeps at most 'maxCapturedStreamBytes' of its
+-- newest output, and 'capturedTruncated' reports when older bytes were dropped.
 data CapturedOutput = CapturedOutput
   { capturedExitCode :: ExitCode
   , capturedStdout :: BS.ByteString
   , capturedStderr :: BS.ByteString
+  , -- | Whether either stream exceeded the in-memory capture budget.
+    capturedTruncated :: Bool
   }
   deriving stock (Eq, Show)
+
+-- | How much of each captured stream is retained in memory. The model result
+-- itself is capped much lower; this budget only keeps a useful display and
+-- error tail when a command produces more output than a terminal can show.
+maxCapturedStreamBytes :: Int
+maxCapturedStreamBytes = 4 * 1024 * 1024
 
 -- | The exit status reported for a command stopped by the timeout.
 timeoutExitCode :: ExitCode
@@ -109,8 +125,8 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
         -- 'readCreateProcessWithExitCode' did.
         hClose inputHandle
         pid <- getPid processHandle
-        outputCapture <- newPipeCapture
-        errorCapture <- newPipeCapture
+        outputCapture <- newPipeCapture maxCapturedStreamBytes
+        errorCapture <- newPipeCapture maxCapturedStreamBytes
         _ <- forkIO (readCapturedPipe processHandle outputHandle outputCapture)
         _ <- forkIO (readCapturedPipe processHandle errorHandle errorCapture)
         let cleanup = do
@@ -120,9 +136,15 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
               exitCode <- waitForProcess processHandle
               awaitCapture outputCapture
               awaitCapture errorCapture
-              stdoutBytes <- capturedBytes outputCapture
-              stderrBytes <- capturedBytes errorCapture
-              pure (CapturedOutput exitCode stdoutBytes stderrBytes)
+              (stdoutBytes, stdoutTruncated) <- capturedBytes outputCapture
+              (stderrBytes, stderrTruncated) <- capturedBytes errorCapture
+              pure
+                ( CapturedOutput
+                    exitCode
+                    stdoutBytes
+                    stderrBytes
+                    (stdoutTruncated || stderrTruncated)
+                )
         outcome <-
           ( if limitSeconds <= 0
               then Just <$> body
@@ -135,11 +157,15 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
             cleanup
             awaitCaptureSoon outputCapture
             awaitCaptureSoon errorCapture
-            stdoutBytes <- capturedBytes outputCapture
-            stderrBytes <- capturedBytes errorCapture
+            (stdoutBytes, stdoutTruncated) <- capturedBytes outputCapture
+            (stderrBytes, stderrTruncated) <- capturedBytes errorCapture
             pure
               ( Right
-                  ( CapturedOutput timeoutExitCode stdoutBytes stderrBytes
+                  ( CapturedOutput
+                      timeoutExitCode
+                      stdoutBytes
+                      stderrBytes
+                      (stdoutTruncated || stderrTruncated)
                   , True
                   )
               )
@@ -148,16 +174,22 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
         pure (Left "sh: could not capture output")
 
 -- | Incrementally collected bytes from one captured pipe. The active flag lets
--- a timeout stop appending while the reader drains the rest of the pipe.
+-- a timeout stop appending while the reader drains the rest of the pipe. The
+-- buffer keeps only its most recent bytes, so a fast producer cannot exhaust
+-- memory.
 data PipeCapture = PipeCapture
-  { pipeCaptureChunks :: IORef [BS.ByteString]
+  { pipeCaptureLimit :: Int
+  , pipeCaptureBuffer :: BoundedBytes
   , pipeCaptureActive :: IORef Bool
   , pipeCaptureDone :: MVar ()
   }
 
-newPipeCapture :: IO PipeCapture
-newPipeCapture =
-  PipeCapture <$> newIORef [] <*> newIORef True <*> newEmptyMVar
+newPipeCapture :: Int -> IO PipeCapture
+newPipeCapture limit =
+  PipeCapture limit
+    <$> newBoundedBytes
+    <*> newIORef True
+    <*> newEmptyMVar
 
 stopPipeCapture :: PipeCapture -> IO ()
 stopPipeCapture capture = writeIORef (pipeCaptureActive capture) False
@@ -169,9 +201,9 @@ awaitCaptureSoon :: PipeCapture -> IO ()
 awaitCaptureSoon capture =
   ignoreIOException (timeout captureDrainMicros (awaitCapture capture))
 
-capturedBytes :: PipeCapture -> IO BS.ByteString
+capturedBytes :: PipeCapture -> IO (BS.ByteString, Bool)
 capturedBytes capture =
-  BS.concat . reverse <$> readIORef (pipeCaptureChunks capture)
+  readBoundedBytes (pipeCaptureBuffer capture)
 
 -- | Read one captured pipe until the child exits and no more output is
 -- waiting. EOF is not enough: a background child can inherit the pipe and keep
@@ -193,9 +225,10 @@ readCapturedPipe processHandle source capture =
           chunk <- BS.hGetNonBlocking source captureChunkBytes
           if not (BS.null chunk)
             then do
-              atomicModifyIORef'
-                (pipeCaptureChunks capture)
-                (\chunks -> (chunk : chunks, ()))
+              appendBoundedBytes
+                (pipeCaptureLimit capture)
+                (pipeCaptureBuffer capture)
+                chunk
               go captureFastPullMicros
             else do
               exited <- isJust <$> getProcessExitCode processHandle
@@ -244,15 +277,22 @@ capturedOutputText :: CapturedOutput -> String
 capturedOutputText captured =
   capturedStreamsText captured ++ shellExitSuffix (capturedExitCode captured)
 
--- | The decoded stdout and stderr without an exit suffix.
+-- | The decoded stdout and stderr without an exit suffix. If the capture
+-- budget dropped earlier bytes, the text says so before the retained tail.
 capturedStreamsText :: CapturedOutput -> String
 capturedStreamsText captured =
-  decodeUtf8Lenient outputBytes
+  decodeUtf8Lenient outputBytes ++ captureTruncationNote captured
   where
     outputBytes
       | BS.null (capturedStderr captured) = capturedStdout captured
       | BS.null (capturedStdout captured) = capturedStderr captured
       | otherwise = capturedStdout captured <> capturedStderr captured
+
+captureTruncationNote :: CapturedOutput -> String
+captureTruncationNote captured
+  | capturedTruncated captured =
+      "\n[output capture truncated: showing only the retained end of the output]\n"
+  | otherwise = ""
 
 -- | Run a command with inherited stdio. Returns an error message only when the
 -- process could not be started.

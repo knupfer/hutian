@@ -1,5 +1,6 @@
 module Main (main) where
 
+import qualified BufferSpec
 import qualified CatalogCacheSpec
 import qualified CliSpec
 import qualified CommandSpec
@@ -53,7 +54,8 @@ main = do
     bufferedMain $
       testGroup
         "hutian-shell"
-        [ CatalogCacheSpec.tests
+        [ BufferSpec.tests
+        , CatalogCacheSpec.tests
         , CliSpec.tests
         , CommandSpec.tests
         , CompletionSpec.tests

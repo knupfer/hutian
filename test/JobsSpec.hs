@@ -126,6 +126,21 @@ runtimeTests =
               awaitFinished runtime (jobId job)
               contents <- readFile (workingDirectory </> "job-wd")
               contents @?= workingDirectory ++ "\n"
+    , testCase "a running job's output is readable before it exits" $
+        withTemporaryDirectory "hutian-jobs-live" $ \directory ->
+          withJobRuntime directory directory $ \runtime -> do
+            started <- startJob runtime "printf live; sleep 2"
+            job <- startedJob started
+            threadDelay 300000
+            output <- readJobOutput runtime (jobId job) (lineCount 10) defaultJobWaitSeconds
+            case output of
+              Left message -> assertFailure message
+              Right (running, text, truncation) -> do
+                jobStatus running @?= JobRunning
+                text @?= "live\n"
+                truncation @?= OutputComplete
+            _ <- killJob runtime (jobId job)
+            pure ()
     , testCase "an output tail is bounded and marked as truncated" $
         withTemporaryDirectory "hutian-jobs" $ \directory ->
           withJobRuntime directory directory $ \runtime -> do

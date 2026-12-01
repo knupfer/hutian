@@ -19,16 +19,18 @@ import Control.Concurrent.MVar
   ( MVar
   , modifyMVar
   , modifyMVar_
+  , newEmptyMVar
   , newMVar
+  , putMVar
   , readMVar
+  , takeMVar
   )
-import qualified Data.Set as Set
 import Control.Exception
   ( IOException
   , SomeException
   , bracket
   , catch
-  , displayException
+  , finally
   , onException
   , try
   )
@@ -36,7 +38,14 @@ import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import qualified Data.Set as Set
+import Hutian.Buffer
+  ( BoundedBytes
+  , appendBoundedBytes
+  , newBoundedBytes
+  , readBoundedBytes
+  )
 import Hutian.Jobs
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Shell (shellProcess)
@@ -45,16 +54,18 @@ import System.FilePath ((</>), (<.>))
 import System.IO
   ( Handle
   , IOMode (..)
-  , SeekMode (..)
   , hClose
-  , hFileSize
-  , hSeek
   , openFile
-  , withBinaryFile
   )
 import System.IO.Error (isDoesNotExistError)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (setFileMode)
+import System.Posix.IO
+  ( FdOption (CloseOnExec)
+  , createPipe
+  , fdToHandle
+  , setFdOption
+  )
 import System.Posix.Process (getProcessID)
 import System.Posix.Signals (nullSignal, sigKILL, sigTERM, signalProcessGroup)
 import System.Process
@@ -63,6 +74,7 @@ import System.Process
   , StdStream (..)
   , createProcess_
   , getPid
+  , getProcessExitCode
   , terminateProcess
   , waitForProcess
   )
@@ -87,6 +99,8 @@ data JobState = JobState
 data RuntimeJob = RuntimeJob
   { runtimeInfo :: Job
   , runtimeHandle :: ProcessHandle
+  , runtimeLog :: BoundedBytes
+  , runtimeLogDone :: MVar ()
   }
 
 -- | The private per-session directory that holds job logs and tool-result
@@ -184,14 +198,31 @@ readJobOutput
   -> IO (Either String (Job, String, Truncation))
 readJobOutput runtime target requestedLines requestedWait = do
   waitForJobFinish runtime target requestedWait
-  found <- findJob runtime target
+  found <- findRuntimeJob runtime target
   case found of
     Nothing -> pure (noSuchJob target)
-    Just job -> do
-      tailResult <- readLogTail (jobLogPath job) (lineCountValue requestedLines)
-      pure $ case tailResult of
-        Left message -> Left message
-        Right (output, truncation) -> Right (job, output, truncation)
+    Just runtimeJob -> do
+      (bytes, truncated) <- readBoundedBytes (runtimeLog runtimeJob)
+      let (output, lineTruncation) =
+            logTailText (lineCountValue requestedLines) bytes
+          truncation
+            | truncated = OutputTruncated
+            | otherwise = lineTruncation
+      pure (Right (runtimeInfo runtimeJob, output, truncation))
+
+-- | Keep the newest requested lines. The caller combines this line truncation
+-- with the buffer's dropped flag, because the buffer may already have discarded
+-- output even when the retained tail has fewer than the requested lines.
+logTailText :: Int -> BS.ByteString -> (String, Truncation)
+logTailText lineLimit bytes =
+  (unlines selected, lineTruncation)
+  where
+    allLines = lines (decodeUtf8Lenient bytes)
+    selected = drop (max 0 (length allLines - lineLimit)) allLines
+    lineTruncation =
+      if length allLines > lineLimit
+        then OutputTruncated
+        else OutputComplete
 
 -- | Poll until the job's shell exits or the wait runs out.
 waitForJobFinish :: JobRuntime -> JobId -> WaitSeconds -> IO ()
@@ -264,31 +295,86 @@ prepareJobDirectory directory = do
 spawnJob :: JobRuntime -> JobId -> String -> IO (Either String RuntimeJob)
 spawnJob runtime nextId command = do
   let path = logPath runtime nextId
+  result <-
+    try (spawnWithLog runtime nextId command path)
+      :: IO (Either IOException RuntimeJob)
+  pure $ case result of
+    Left exception -> Left ("cannot start background job: " ++ show exception)
+    Right runtimeJob -> Right runtimeJob
+
+spawnWithLog :: JobRuntime -> JobId -> String -> FilePath -> IO RuntimeJob
+spawnWithLog runtime nextId command path = do
+  -- Create the path up front so readers always see a log file, then let the
+  -- pump own the write handle. Output is combined through one pipe so stdout
+  -- and stderr keep their process order.
   logHandle <- openFile path WriteMode
   ignoreIO (setFileMode path 0o600)
-  let closeHandle = ignoreIO (hClose logHandle)
+  hClose logHandle
+  (readFd, writeFd) <- createPipe
+  setFdOption readFd CloseOnExec True
+  readHandle <- fdToHandle readFd
+  writeHandle <- fdToHandle writeFd
   ( do
       (_, _, _, handle) <-
-        createProcess_ "hutian-job" (processSpec (runtimeWorkingDirectory runtime) logHandle command)
+        createProcess_ "hutian-job" (processSpec (runtimeWorkingDirectory runtime) writeHandle command)
       pid <- getPid handle
-      ignoreIO (hClose logHandle)
-      pure . Right $
+      ignoreIO (hClose writeHandle)
+      logBuffer <- newBoundedBytes
+      done <- newEmptyMVar
+      _ <- forkIO (pumpJobLog handle readHandle logBuffer `finally` putMVar done ())
+      pure
         RuntimeJob
-          (Job nextId command (fromIntegral <$> pid) path JobRunning)
-          handle
+          { runtimeInfo = Job nextId command (fromIntegral <$> pid) path JobRunning
+          , runtimeHandle = handle
+          , runtimeLog = logBuffer
+          , runtimeLogDone = done
+          }
     )
-    `onException` closeHandle
-    `catch` \(exception :: IOException) ->
-      pure (Left ("cannot start background job: " ++ show exception))
+    `onException` do
+      ignoreIO (hClose readHandle)
+      ignoreIO (hClose writeHandle)
 
--- | stdout and stderr share one open handle so the child writes to a single
+-- | A job's stdout and stderr share one pipe, and this thread retains the
+-- newest bytes only. The retained tail is written to the per-job log when the
+-- waiter observes the shell exit. Polling the exit code instead of waiting for
+-- EOF keeps the job finished even when a background child inherited the pipe.
+pumpJobLog :: ProcessHandle -> Handle -> BoundedBytes -> IO ()
+pumpJobLog processHandle source buffer =
+  (go `catch` \(_ :: IOException) -> pure ())
+    `finally` ignoreIO (hClose source)
+  where
+    go = do
+      chunk <- BS.hGetNonBlocking source jobLogChunkBytes
+      if not (BS.null chunk)
+        then do
+          appendBoundedBytes maxJobLogBytes buffer chunk
+          go
+        else do
+          exited <- isJust <$> getProcessExitCode processHandle
+          if exited
+            then pure ()
+            else threadDelay jobLogPollMicros >> go
+
+jobLogChunkBytes :: Int
+jobLogChunkBytes = 32768
+
+jobLogPollMicros :: Int
+jobLogPollMicros = 20000
+
+writeJobLog :: RuntimeJob -> IO ()
+writeJobLog runtimeJob = do
+  (bytes, _) <- readBoundedBytes (runtimeLog runtimeJob)
+  BS.writeFile (jobLogPath (runtimeInfo runtimeJob)) bytes
+    `catch` \(_ :: IOException) -> pure ()
+
+-- | stdout and stderr share one output handle so the child writes to a single
 -- open file description and the interleaving stays in process order.
 processSpec :: FilePath -> Handle -> String -> CreateProcess
-processSpec workingDirectory logHandle command =
+processSpec workingDirectory outputHandle command =
   (shellProcess workingDirectory command)
     { std_in = NoStream
-    , std_out = UseHandle logHandle
-    , std_err = UseHandle logHandle
+    , std_out = UseHandle outputHandle
+    , std_err = UseHandle outputHandle
     , create_group = True
     -- Closing inherited descriptors walks every descriptor up to
     -- RLIMIT_NOFILE in the child. The limit is large inside the sandbox, so the
@@ -304,15 +390,15 @@ logPath runtime nextId = runtimeDirectory runtime </> jobIdText nextId <.> "log"
 waitForJob :: JobRuntime -> RuntimeJob -> IO ()
 waitForJob runtime runtimeJob = do
   exitCode <- waitForProcess (runtimeHandle runtimeJob)
+  takeMVar (runtimeLogDone runtimeJob)
+  writeJobLog runtimeJob
   let target = jobId (runtimeInfo runtimeJob)
   finished <- finishJob runtime target (jobStatusFromExit exitCode)
   forM_ finished $ \job -> do
     leftover <- case jobPid job of
       Just pid -> processGroupAlive pid
       Nothing -> pure False
-    if leftover
-      then markLeftover runtime target
-      else trimJobLog (jobLogPath job)
+    when leftover (markLeftover runtime target)
     runtimeNotify runtime job
       `catch` \(_ :: SomeException) -> pure ()
 
@@ -345,35 +431,9 @@ clearLeftover runtime target =
   modifyMVar_ (runtimeState runtime) $ \state ->
     pure state {stateLeftovers = Set.delete target (stateLeftovers state)}
 
--- | Keep at most the last 'maxJobLogBytes' bytes of a finished log. The model
--- already reads only a tail, so dropping the head loses nothing it can see.
-trimJobLog :: FilePath -> IO ()
-trimJobLog path = do
-  kept <-
-    try
-      ( withBinaryFile path ReadMode $ \handle -> do
-          size <- hFileSize handle
-          if size <= maxJobLogBytes
-            then pure Nothing
-            else do
-              hSeek handle AbsoluteSeek (size - maxJobLogBytes)
-              bytes <- BS.hGet handle (fromIntegral maxJobLogBytes)
-              pure (Just (dropPartialLine bytes))
-      )
-      :: IO (Either IOException (Maybe BS.ByteString))
-  case kept of
-    Right (Just bytes) ->
-      BS.writeFile path bytes
-        `catch` \(_ :: IOException) -> pure ()
-    _ -> pure ()
-  where
-    dropPartialLine bytes =
-      case BS.elemIndex 10 bytes of
-        Just index -> BS.drop (index + 1) bytes
-        -- No newline to align on: keep the window rather than emptying the log.
-        Nothing -> bytes
-
-maxJobLogBytes :: Integer
+-- | The retained tail of one job log. The pump drops older bytes as output
+-- arrives, so neither memory nor the log file grows without a bound.
+maxJobLogBytes :: Int
 maxJobLogBytes = 1024 * 1024
 
 findJob :: JobRuntime -> JobId -> IO (Maybe Job)
@@ -464,39 +524,6 @@ shutdownJobs runtime = do
       when alive $ do
         ignoreIO (signalProcessGroup sigKILL (fromIntegral pid))
         waitForGroupExit pid 50
-
--- | Read at most @lineLimit@ lines from the end of a file. At most 64 KiB is
--- read, so a chatty job cannot make reading its output unbounded. A log that
--- cannot be read is reported instead of looking empty.
-readLogTail :: FilePath -> Int -> IO (Either String (String, Truncation))
-readLogTail path lineLimit = do
-  result <-
-    try (withBinaryFile path ReadMode (readTail (max 1 lineLimit)))
-      :: IO (Either IOException (String, Truncation))
-  pure $ case result of
-    Left exception -> Left ("cannot read job log: " ++ displayException exception)
-    Right value -> Right value
-  where
-    readTail limit handle = do
-      size <- hFileSize handle
-      let window = 65536 :: Integer
-          start = max 0 (size - window)
-      hSeek handle AbsoluteSeek start
-      bytes <- BS.hGet handle (fromIntegral (size - start))
-      let text = decodeUtf8Lenient bytes
-          withoutPartial = if start > 0 then dropFirstLine text else text
-          allLines = lines withoutPartial
-          selected = drop (max 0 (length allLines - limit)) allLines
-          truncation =
-            if start > 0 || length allLines > limit
-              then OutputTruncated
-              else OutputComplete
-      pure (unlines selected, truncation)
-
-    dropFirstLine value =
-      case break (== '\n') value of
-        (_, []) -> ""
-        (_, _ : rest) -> rest
 
 ignoreIO :: IO () -> IO ()
 ignoreIO action = action `catch` \(_ :: IOException) -> pure ()
