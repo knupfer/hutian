@@ -3,7 +3,6 @@
 module Hutian.Json
   ( jsonInt
   , jsonText
-  , objectField
   , lookupField
   , lookupTextField
   , lookupObject
@@ -46,11 +45,6 @@ jsonText = decodeUtf8Lenient . BL.toStrict . encode
 -- | Look up a field of a JSON object by key map.
 lookupField :: Text.Text -> KeyMap.KeyMap Value -> Maybe Value
 lookupField key = KeyMap.lookup (AesonKey.fromText key)
-
--- | Look up a field of a JSON object.
-objectField :: Text.Text -> Value -> Maybe Value
-objectField key (Object fields) = lookupField key fields
-objectField _ _ = Nothing
 
 -- | An object field of a JSON object.
 lookupObject :: Text.Text -> KeyMap.KeyMap Value -> Maybe (KeyMap.KeyMap Value)

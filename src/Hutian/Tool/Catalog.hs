@@ -14,7 +14,6 @@ module Hutian.Tool.Catalog
   , catalogMcp
   , toolCatalog
   , withMcpServers
-  , shellOnlyCatalog
   , McpServer (..)
   , mcpServerNameOf
   , mcpServerPolicyOf
@@ -36,13 +35,12 @@ import Data.Aeson
   , (.=)
   )
 import qualified Data.Text as Text
-import Hutian.Policy (ToolPolicy (..))
+import Hutian.Policy (ToolPolicy)
 import Hutian.Tool.Config
   ( HandlerConfigs
   , McpServerConfig (..)
   , SubagentConfig
   , ToolConfig (..)
-  , defaultToolConfig
   )
 
 -- | A server keeps its immutable configuration next to the discovery result.
@@ -120,8 +118,3 @@ toolCatalog config =
 -- | Replace the configured servers with their discovery results.
 withMcpServers :: [McpServer] -> ToolCatalog -> ToolCatalog
 withMcpServers servers catalog = catalog {catalogMcp = servers}
-
--- | A catalog with only a shell policy. Used by callers that have no full tool
--- configuration, such as the shell-only executor and request-body tests.
-shellOnlyCatalog :: ToolPolicy -> ToolCatalog
-shellOnlyCatalog policy = toolCatalog (defaultToolConfig {toolShell = policy})

@@ -16,7 +16,6 @@ module Hutian.Mcp.Protocol
   , mcpProtocolVersion
   , mcpServerPrefix
   , mcpFunctionTool
-  , mcpToolDefinition
   , mcpToolDisplayName
   , mcpToolFunctionName
   , mcpToolOutcome
@@ -48,7 +47,7 @@ import Hutian.Json
   , lookupTextField
   )
 import Hutian.Tool.Catalog (McpTool (..))
-import Hutian.Tool.Schema (FunctionTool, functionTool, functionToolValue)
+import Hutian.Tool.Schema (FunctionTool, functionTool)
 import Hutian.Version (hutianVersion)
 
 -- | The protocol revision used for Streamable HTTP servers.
@@ -171,10 +170,6 @@ mcpFunctionTool serverName tool =
     (mcpToolFunctionName serverName (mcpToolName tool))
     (mcpToolDescription tool)
     (mcpToolInputSchema tool)
-
-mcpToolDefinition :: String -> McpTool -> Value
-mcpToolDefinition serverName =
-  functionToolValue . mcpFunctionTool serverName
 
 -- | Decode a JSON-RPC response and return its @result@.
 parseJsonRpcResult :: Int -> Value -> Either McpError Value

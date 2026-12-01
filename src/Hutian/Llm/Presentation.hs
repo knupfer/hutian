@@ -3,20 +3,17 @@
 -- Markdown and the labels and colours around reasoning and answers.
 module Hutian.Llm.Presentation
   ( StreamPresenter
-  , initialStreamPresenter
-  , initialStreamPresenterIn
   , initialStreamPresenterInWidth
   , presentStreamEvent
   , finishPresentation
   ) where
 
 import qualified Data.Text as Text
-import Hutian.Context (TurnContext (MainContext))
+import Hutian.Context (TurnContext)
 import Hutian.Llm.Stream (StreamEvent (..))
 import Hutian.Markdown
   ( MarkdownFlavor (..)
   , MarkdownState
-  , defaultMarkdownWidth
   , finishMarkdownWith
   , initialMarkdownStateWithWidth
   , renderMarkdownWith
@@ -30,7 +27,7 @@ import Hutian.Render
 import Hutian.Verbosity
   ( AnswerStyle (..)
   , RenderMode (..)
-  , Verbosity (..)
+  , Verbosity
   , Visibility (..)
   , renderMode
   )
@@ -46,13 +43,6 @@ data StreamPresenter = StreamPresenter
   , presenterAnswer :: MarkdownState
   , presenterAnswerStarted :: Bool
   }
-
-initialStreamPresenter :: StreamPresenter
-initialStreamPresenter =
-  initialStreamPresenterInWidth defaultMarkdownWidth VerbosityHigh MainContext
-
-initialStreamPresenterIn :: Verbosity -> TurnContext -> StreamPresenter
-initialStreamPresenterIn = initialStreamPresenterInWidth defaultMarkdownWidth
 
 initialStreamPresenterInWidth :: Int -> Verbosity -> TurnContext -> StreamPresenter
 initialStreamPresenterInWidth width verbosity context =

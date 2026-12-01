@@ -6,6 +6,7 @@ import Data.Aeson (object, (.=))
 import qualified Data.ByteString.Char8 as BS8
 import Hutian.Mcp.Protocol
 import Hutian.Tool.Catalog (McpTool (..))
+import Hutian.Tool.Schema (functionToolValue)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -131,13 +132,15 @@ tests =
           )
           @?= [BS8.pack "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"]
     , testCase "the tool definition carries the description" $
-        mcpToolDefinition
-          "demo"
-          McpTool
-            { mcpToolName = "search"
-            , mcpToolDescription = "Search the web."
-            , mcpToolInputSchema = object ["type" .= ("object" :: String)]
-            }
+        functionToolValue
+          ( mcpFunctionTool
+              "demo"
+              McpTool
+                { mcpToolName = "search"
+                , mcpToolDescription = "Search the web."
+                , mcpToolInputSchema = object ["type" .= ("object" :: String)]
+                }
+          )
           @?= object
             [ "type" .= ("function" :: String)
             , "function"

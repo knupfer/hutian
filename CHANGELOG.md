@@ -106,6 +106,9 @@ All notable changes to Hutian are documented here. The format follows
 - Batched tool calls now run on a fixed eight-worker pool instead of one thread
   per call, so a model cannot create an unbounded number of concurrent calls.
   Ordered presentation and abort handling are unchanged.
+- Removed the unused `shellOnlyCatalog`, the test-only stream-presenter
+  constructors, and the now-redundant `mcpToolDefinition` and `objectField`
+  wrappers. Tests use the typed constructors and the shared JSON field lookup.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

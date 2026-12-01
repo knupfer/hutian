@@ -9,6 +9,7 @@ import qualified Data.Text as Text
 import Hutian.Llm.Presentation
 import Hutian.Context (TurnContext (MainContext), subagentContext)
 import Hutian.Llm.Stream (StreamEvent (..))
+import Hutian.Markdown (defaultMarkdownWidth)
 import Hutian.Render
   (  boldTeal
   , dimBlueForeground
@@ -155,11 +156,23 @@ presentAllIn = presentAllWith VerbosityHigh
 
 presentAllWith :: Verbosity -> TurnContext -> [StreamEvent] -> String
 presentAllWith verbosity context =
-  snd . foldl presentStep (initialStreamPresenterIn verbosity context, "")
+  snd
+    . foldl
+      presentStep
+      (initialStreamPresenterInWidth defaultMarkdownWidth verbosity context, "")
 
 finishAll :: [StreamEvent] -> String
 finishAll events =
-  let (presenter, _) = foldl presentStep (initialStreamPresenter, "") events
+  let (presenter, _) =
+        foldl
+          presentStep
+          ( initialStreamPresenterInWidth
+              defaultMarkdownWidth
+              VerbosityHigh
+              MainContext
+          , ""
+          )
+          events
    in snd (finishPresentation presenter)
 
 finishedAllWithWidth :: Int -> Verbosity -> TurnContext -> [StreamEvent] -> String

@@ -22,7 +22,7 @@ import Hutian.Conversation
   , emptyConversation
   )
 import Hutian.Jobs.Runtime (withJobRuntime)
-import Hutian.Json (jsonInt, jsonText, objectField)
+import Hutian.Json (jsonInt, jsonText, lookupField)
 import Hutian.Mcp
   ( McpToolOutcome (..)
   , callMcpToolWithSessions
@@ -633,7 +633,10 @@ data ExpiringMcpState = ExpiringMcpState
 requestIdOf :: ByteString -> Maybe Int
 requestIdOf request = do
   value <- Aeson.decodeStrict' (requestBodyOf request)
-  identifier <- objectField "id" value
+  identifier <-
+    case value of
+      Aeson.Object fields -> lookupField "id" fields
+      _ -> Nothing
   jsonInt identifier
 
 requestBodyOf :: ByteString -> ByteString
