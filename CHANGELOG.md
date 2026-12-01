@@ -81,6 +81,9 @@ All notable changes to Hutian are documented here. The format follows
 - Subagent answers and MCP result-handler answers now obey the same
   model-visible byte budget as shell and web results. Truncated excerpts cut on
   UTF-8 code-point boundaries instead of splitting a character.
+- Captured command output keeps stdout and stderr chunks in read order, so the
+  model and terminal see interleaved output instead of all stdout followed by
+  all stderr. Each stream still keeps its own bounded newest bytes.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

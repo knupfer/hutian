@@ -69,6 +69,8 @@ import Hutian.Render (grayOutputBytes, trailingNewlineBytes)
 import Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
+  , capturedStderr
+  , capturedStdout
   , executableCommands
   , runShellCommandCaptured
   , runShellCommandStreaming

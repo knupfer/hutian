@@ -50,7 +50,12 @@ import Hutian.Render
   , grayOutputText
   , trailingNewlineBytes
   )
-import Hutian.Shell (CapturedOutput (..))
+import Hutian.Shell
+  ( CapturedChunk (..)
+  , CapturedOutput (..)
+  , OutputStream (..)
+  )
+import System.IO (hFlush, stderr)
 
 -- | Everything the agent and tool layer may present. An event carries no
 -- decisions of its own; a mode that should stay silent simply ignores it.
@@ -142,24 +147,43 @@ presentInteractive event =
     PresentJobLog output truncation ->
       displayJobOutput output truncation
 
--- | Display captured command output the same way it would appear if the command
--- had inherited the terminal. Bytes are sanitized and written directly, so a
--- large result is not copied through 'String'.
+-- | Display captured command output in the order its chunks were read, as it
+-- would appear if the command had inherited the terminal. Bytes are sanitized
+-- and written directly, so a large result is not copied through 'String'.
 displayCapturedOutput :: CapturedOutput -> IO ()
 displayCapturedOutput captured = do
   stdoutInteractive <- consoleIsInteractive
   stderrInteractive <- consoleIsErrorInteractive
-  consoleWriteBytes
-    ( grayOutputBytes
-        stdoutInteractive
-        (trailingNewlineBytes (sanitizeOutputBytes (capturedStdout captured)))
-    )
-  consoleWriteErrorBytes
-    ( grayOutputBytes
-        stderrInteractive
-        (trailingNewlineBytes (sanitizeOutputBytes (capturedStderr captured)))
-    )
-  consoleFlush
+  let chunks = capturedChunks captured
+      total = length chunks
+  mapM_
+    (writeChunk stdoutInteractive stderrInteractive total)
+    (zip [0 ..] chunks)
+
+writeChunk
+  :: Bool
+  -> Bool
+  -> Int
+  -> (Int, CapturedChunk)
+  -> IO ()
+writeChunk stdoutInteractive stderrInteractive total (index, chunk) =
+  case capturedChunkStream chunk of
+    Stdout -> do
+      consoleWriteBytes display
+      consoleFlush
+    Stderr -> do
+      consoleWriteErrorBytes display
+      hFlush stderr
+  where
+    final = index + 1 == total
+    interactive =
+      case capturedChunkStream chunk of
+        Stdout -> stdoutInteractive
+        Stderr -> stderrInteractive
+    bytes = sanitizeOutputBytes (capturedChunkBytes chunk)
+    display =
+      grayOutputBytes interactive
+        (if final then trailingNewlineBytes bytes else bytes)
 
 -- | Print a job log tail, marking a truncated window at the top.
 displayJobOutput :: String -> Truncation -> IO ()

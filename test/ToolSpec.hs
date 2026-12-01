@@ -303,7 +303,7 @@ tests =
           @?= [ ToolResultEntry "call-1" abortedToolMessage
               , ToolResultEntry "call-2" abortedToolMessage
               ]
-    , testCase "tool output terminates stdout and stderr separately" $
+    , testCase "tool output keeps stdout and stderr order" $
         withTemporaryDirectory "hutian-tool-output" $ \directory ->
           withJobRuntime directory directory $ \jobs ->
             withPseudoTerminalOutput $ \readOutput -> do
@@ -313,11 +313,16 @@ tests =
                   runtime
                   (shellCatalog ToolAllow)
                   emptyConversation
-                  [ToolCall "call-1" "shell" "{\"command\":\"printf out; printf err >&2\"}"]
+                  [ ToolCall
+                      "call-1"
+                      "shell"
+                      "{\"command\":\"printf out; sleep 0.1; printf err >&2\"}"
+                  ]
               output <- readOutput
               let plain = stripAnsi output
-              assertBool "stdout must end its own line" ("out\r\n" `isInfixOf` plain)
-              assertBool "stderr must end its own line" ("err\r\n" `isInfixOf` plain)
+              assertBool
+                "stdout and stderr keep the order the command wrote them"
+                ("outerr\r\n" `isInfixOf` plain)
     , testCase "a large shell result is capped and saved" $
         withTemporaryDirectory "hutian-tool-capped" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do

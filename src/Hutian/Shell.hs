@@ -5,8 +5,12 @@
 -- | Shell command execution and command discovery. Display decisions are left
 -- to the caller; captured output is returned as data.
 module Hutian.Shell
-  ( CapturedOutput (..)
+  ( CapturedChunk (..)
+  , CapturedOutput (..)
+  , OutputStream (..)
   , capturedOutputText
+  , capturedStderr
+  , capturedStdout
   , capturedStreamsText
   , defaultShellTimeoutSeconds
   , executableCommands
@@ -21,23 +25,22 @@ module Hutian.Shell
 import Control.Concurrent
   ( MVar
   , forkIO
+  , modifyMVar_
   , newEmptyMVar
+  , newMVar
   , putMVar
+  , readMVar
   , takeMVar
   , threadDelay
   )
 import Control.Exception (IOException, catch, finally, onException, try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
+import Data.Foldable (toList)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust)
-import Hutian.Buffer
-  ( BoundedBytes
-  , appendBoundedBytes
-  , newBoundedBytes
-  , readBoundedBytes
-  )
+import qualified Data.Sequence as Seq
 import Hutian.Json (decodeUtf8Lenient)
 import System.Directory
   ( doesDirectoryExist
@@ -65,18 +68,44 @@ import System.Process
   )
 import System.Timeout (timeout)
 
--- | Captured output before UTF-8 decoding. Keeping bytes lets a caller format
--- large results for the terminal without a 'String' round trip, and decode only
--- once for the model. Each stream keeps at most 'maxCapturedStreamBytes' of its
--- newest output, and 'capturedTruncated' reports when older bytes were dropped.
+-- | Captured output before UTF-8 decoding. Chunks stay in the order they were
+-- read from the child's stdout and stderr pipes, so the model and terminal see
+-- output close to the order the command wrote it. Each stream keeps at most
+-- 'maxCapturedStreamBytes' of its newest output, and 'capturedTruncated' reports
+-- when older bytes were dropped.
 data CapturedOutput = CapturedOutput
   { capturedExitCode :: ExitCode
-  , capturedStdout :: BS.ByteString
-  , capturedStderr :: BS.ByteString
+  , capturedChunks :: [CapturedChunk]
   , -- | Whether either stream exceeded the in-memory capture budget.
     capturedTruncated :: Bool
   }
   deriving stock (Eq, Show)
+
+-- | One read from stdout or stderr. Chunks interleave in read order.
+data CapturedChunk = CapturedChunk
+  { capturedChunkStream :: OutputStream
+  , capturedChunkBytes :: BS.ByteString
+  }
+  deriving stock (Eq, Show)
+
+data OutputStream = Stdout | Stderr
+  deriving stock (Eq, Show)
+
+-- | The retained stdout bytes in capture order.
+capturedStdout :: CapturedOutput -> BS.ByteString
+capturedStdout = capturedStreamBytes Stdout
+
+-- | The retained stderr bytes in capture order.
+capturedStderr :: CapturedOutput -> BS.ByteString
+capturedStderr = capturedStreamBytes Stderr
+
+capturedStreamBytes :: OutputStream -> CapturedOutput -> BS.ByteString
+capturedStreamBytes stream captured =
+  BS.concat
+    [ capturedChunkBytes chunk
+    | chunk <- capturedChunks captured
+    , capturedChunkStream chunk == stream
+    ]
 
 -- | How much of each captured stream is retained in memory. The model result
 -- itself is capped much lower; this budget only keeps a useful display and
@@ -136,10 +165,15 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
         -- 'readCreateProcessWithExitCode' did.
         hClose inputHandle
         pid <- getPid processHandle
-        outputCapture <- newPipeCapture maxCapturedStreamBytes
-        errorCapture <- newPipeCapture maxCapturedStreamBytes
-        _ <- forkIO (readCapturedPipe processHandle outputHandle outputCapture)
-        _ <- forkIO (readCapturedPipe processHandle errorHandle errorCapture)
+        buffer <- newCaptureBuffer maxCapturedStreamBytes
+        outputCapture <- newPipeCapture buffer
+        errorCapture <- newPipeCapture buffer
+        _ <-
+          forkIO
+            (readCapturedPipe processHandle outputHandle outputCapture Stdout)
+        _ <-
+          forkIO
+            (readCapturedPipe processHandle errorHandle errorCapture Stderr)
         let cleanup = do
               mapM_ stopPipeCapture [outputCapture, errorCapture]
               terminateCaptured pid processHandle
@@ -147,15 +181,7 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
               exitCode <- waitForProcess processHandle
               awaitCapture outputCapture
               awaitCapture errorCapture
-              (stdoutBytes, stdoutTruncated) <- capturedBytes outputCapture
-              (stderrBytes, stderrTruncated) <- capturedBytes errorCapture
-              pure
-                ( CapturedOutput
-                    exitCode
-                    stdoutBytes
-                    stderrBytes
-                    (stdoutTruncated || stderrTruncated)
-                )
+              capturedOutput buffer exitCode
         outcome <-
           ( if limitSeconds <= 0
               then Just <$> body
@@ -168,38 +194,44 @@ runShellCommandCapturedFor limitSeconds workingDirectory line =
             cleanup
             awaitCaptureSoon outputCapture
             awaitCaptureSoon errorCapture
-            (stdoutBytes, stdoutTruncated) <- capturedBytes outputCapture
-            (stderrBytes, stderrTruncated) <- capturedBytes errorCapture
-            pure
-              ( Right
-                  ( CapturedOutput
-                      timeoutExitCode
-                      stdoutBytes
-                      stderrBytes
-                      (stdoutTruncated || stderrTruncated)
-                  , True
-                  )
-              )
+            captured <- capturedOutput buffer timeoutExitCode
+            pure (Right (captured, True))
       _ -> do
         void (waitForProcess processHandle)
         pure (Left "sh: could not capture output")
 
+-- | Ordered capture shared by the stdout and stderr readers. The state is
+-- updated under one lock so chunks retain the order they were read, and the
+-- byte counters keep each stream within its own budget.
+data CaptureBuffer = CaptureBuffer
+  { captureBufferLimit :: Int
+  , captureBufferState :: MVar CaptureState
+  }
+
+data CaptureState = CaptureState
+  { captureStateChunks :: Seq.Seq CapturedChunk
+  , captureStateStdoutBytes :: Int
+  , captureStateStderrBytes :: Int
+  , captureStateDropped :: Bool
+  }
+
+newCaptureBuffer :: Int -> IO CaptureBuffer
+newCaptureBuffer limit =
+  CaptureBuffer limit
+    <$> newMVar (CaptureState Seq.empty 0 0 False)
+
 -- | Incrementally collected bytes from one captured pipe. The active flag lets
--- a timeout stop appending while the reader drains the rest of the pipe. The
--- buffer keeps only its most recent bytes, so a fast producer cannot exhaust
--- memory.
+-- a timeout stop appending while the reader drains the rest of the pipe.
 data PipeCapture = PipeCapture
-  { pipeCaptureLimit :: Int
-  , pipeCaptureBuffer :: BoundedBytes
+  { pipeCaptureBuffer :: CaptureBuffer
   , pipeCaptureActive :: IORef Bool
   , pipeCaptureDone :: MVar ()
   }
 
-newPipeCapture :: Int -> IO PipeCapture
-newPipeCapture limit =
-  PipeCapture limit
-    <$> newBoundedBytes
-    <*> newIORef True
+newPipeCapture :: CaptureBuffer -> IO PipeCapture
+newPipeCapture buffer =
+  PipeCapture buffer
+    <$> newIORef True
     <*> newEmptyMVar
 
 stopPipeCapture :: PipeCapture -> IO ()
@@ -212,17 +244,119 @@ awaitCaptureSoon :: PipeCapture -> IO ()
 awaitCaptureSoon capture =
   ignoreIOException (timeout captureDrainMicros (awaitCapture capture))
 
-capturedBytes :: PipeCapture -> IO (BS.ByteString, Bool)
-capturedBytes capture =
-  readBoundedBytes (pipeCaptureBuffer capture)
+capturedOutput :: CaptureBuffer -> ExitCode -> IO CapturedOutput
+capturedOutput buffer exitCode = do
+  state <- readMVar (captureBufferState buffer)
+  pure
+    CapturedOutput
+      { capturedExitCode = exitCode
+      , capturedChunks = toList (captureStateChunks state)
+      , capturedTruncated = captureStateDropped state
+      }
+
+appendCaptured :: PipeCapture -> OutputStream -> BS.ByteString -> IO ()
+appendCaptured pipe stream bytes =
+  modifyMVar_ (captureBufferState buffer) $ \state ->
+    pure
+      ( appendCaptureChunk
+          (captureBufferLimit buffer)
+          stream
+          bytes
+          state
+      )
+  where
+    buffer = pipeCaptureBuffer pipe
+
+appendCaptureChunk
+  :: Int
+  -> OutputStream
+  -> BS.ByteString
+  -> CaptureState
+  -> CaptureState
+appendCaptureChunk limit stream bytes state =
+  trimStream limit stream appended
+  where
+    oversized = BS.length bytes > limit
+    retained =
+      if oversized
+        then BS.drop (BS.length bytes - limit) bytes
+        else bytes
+    appended =
+      (bumpStream stream (BS.length retained) state)
+        { captureStateChunks =
+            captureStateChunks state Seq.|> CapturedChunk stream retained
+        , captureStateDropped = captureStateDropped state || oversized
+        }
+
+bumpStream :: OutputStream -> Int -> CaptureState -> CaptureState
+bumpStream Stdout amount state =
+  state {captureStateStdoutBytes = captureStateStdoutBytes state + amount}
+bumpStream Stderr amount state =
+  state {captureStateStderrBytes = captureStateStderrBytes state + amount}
+
+trimStream :: Int -> OutputStream -> CaptureState -> CaptureState
+trimStream limit stream state
+  | excess <= 0 = state
+  | otherwise =
+      let (chunks, dropped) =
+            dropStreamBytes stream excess (captureStateChunks state)
+       in (setStreamBytes stream (streamBytes stream state - dropped) state)
+            { captureStateChunks = chunks
+            , captureStateDropped = True
+            }
+  where
+    excess = streamBytes stream state - limit
+
+streamBytes :: OutputStream -> CaptureState -> Int
+streamBytes Stdout = captureStateStdoutBytes
+streamBytes Stderr = captureStateStderrBytes
+
+setStreamBytes :: OutputStream -> Int -> CaptureState -> CaptureState
+setStreamBytes Stdout amount state =
+  state {captureStateStdoutBytes = amount}
+setStreamBytes Stderr amount state =
+  state {captureStateStderrBytes = amount}
+
+-- | Drop exactly the requested number of bytes of one stream from its oldest
+-- chunks, leaving the other stream and the global order untouched.
+dropStreamBytes
+  :: OutputStream
+  -> Int
+  -> Seq.Seq CapturedChunk
+  -> (Seq.Seq CapturedChunk, Int)
+dropStreamBytes stream excess = go excess Seq.empty
+  where
+    go remaining result queue
+      | remaining <= 0 = (result Seq.>< queue, excess)
+      | otherwise =
+          case Seq.viewl queue of
+            Seq.EmptyL -> (result, excess - remaining)
+            chunk Seq.:< rest
+              | capturedChunkStream chunk /= stream ->
+                  go remaining (result Seq.|> chunk) rest
+              | chunkLength <= remaining ->
+                  go (remaining - chunkLength) result rest
+              | otherwise ->
+                  let kept = BS.drop remaining (capturedChunkBytes chunk)
+                   in go
+                        0
+                        (result Seq.|> chunk {capturedChunkBytes = kept})
+                        rest
+              where
+                chunkLength = BS.length (capturedChunkBytes chunk)
 
 -- | Read one captured pipe until the child exits and no more output is
 -- waiting. EOF is not enough: a background child can inherit the pipe and keep
 -- it open. The non-blocking poll and the active flag make both timeout and
 -- interrupt stop promptly. Polling starts fast so a short command returns
 -- immediately, then backs off for a long-running silent process.
-readCapturedPipe :: ProcessHandle -> Handle -> PipeCapture -> IO ()
-readCapturedPipe processHandle source capture =
+readCapturedPipe
+  :: ProcessHandle
+  -> Handle
+  -> PipeCapture
+  -> OutputStream
+  -> IO ()
+readCapturedPipe processHandle source capture stream =
   (go captureFastPullMicros `catch` \(_ :: IOException) -> pure ())
     `finally` do
       ignoreIOException (hClose source)
@@ -236,10 +370,7 @@ readCapturedPipe processHandle source capture =
           chunk <- BS.hGetNonBlocking source captureChunkBytes
           if not (BS.null chunk)
             then do
-              appendBoundedBytes
-                (pipeCaptureLimit capture)
-                (pipeCaptureBuffer capture)
-                chunk
+              appendCaptured capture stream chunk
               go captureFastPullMicros
             else do
               exited <- isJust <$> getProcessExitCode processHandle
@@ -250,7 +381,7 @@ readCapturedPipe processHandle source capture =
                   go (min capturePollMicros (delay * 2))
 
 captureChunkBytes :: Int
-captureChunkBytes = 32768
+captureChunkBytes = 4096
 
 captureFastPullMicros :: Int
 captureFastPullMicros = 1000
@@ -288,21 +419,19 @@ capturedOutputText :: CapturedOutput -> String
 capturedOutputText captured =
   capturedStreamsText captured ++ shellExitSuffix (capturedExitCode captured)
 
--- | The decoded stdout and stderr without an exit suffix. If the capture
--- budget dropped earlier bytes, the text says so before the retained tail.
+-- | The decoded stdout and stderr in the order their chunks were read, without
+-- an exit suffix. If the capture budget dropped earlier bytes, the text says so
+-- before the retained output.
 capturedStreamsText :: CapturedOutput -> String
 capturedStreamsText captured =
   decodeUtf8Lenient outputBytes ++ captureTruncationNote captured
   where
-    outputBytes
-      | BS.null (capturedStderr captured) = capturedStdout captured
-      | BS.null (capturedStdout captured) = capturedStderr captured
-      | otherwise = capturedStdout captured <> capturedStderr captured
+    outputBytes = BS.concat (map capturedChunkBytes (capturedChunks captured))
 
 captureTruncationNote :: CapturedOutput -> String
 captureTruncationNote captured
   | capturedTruncated captured =
-      "\n[output capture truncated: showing only the retained end of the output]\n"
+      "\n[output capture truncated: showing only the retained output]\n"
   | otherwise = ""
 
 -- | Run a command with inherited stdio. Returns an error message only when the

@@ -7,6 +7,8 @@ import Hutian.Highlight (sanitizeOutputBytes)
 import Hutian.Shell
   ( CapturedOutput (..)
   , capturedOutputText
+  , capturedStderr
+  , capturedStdout
   , executableCommands
   , maxCapturedStreamBytes
   , runShellCommand
@@ -45,7 +47,10 @@ tests =
         contents @?= "hello"
         removeFile path
     , testCase "runShellCommandCaptured keeps bytes and decodes them once" $ do
-        result <- runShellCommandCaptured "/" "printf out; printf err >&2; exit 3"
+        result <-
+          runShellCommandCaptured
+            "/"
+            "printf out; sleep 0.1; printf err >&2; exit 3"
         case result of
           Left message -> assertFailure message
           Right captured -> do
@@ -53,6 +58,17 @@ tests =
             capturedStderr captured @?= BS8.pack "err"
             capturedExitCode captured @?= ExitFailure 3
             capturedOutputText captured @?= "outerr\n[exit 3]\n"
+    , testCase "captured stdout and stderr keep their interleaved order" $ do
+        result <-
+          runShellCommandCaptured
+            "/"
+            "printf a; sleep 0.1; printf b >&2; sleep 0.1; printf c"
+        case result of
+          Left message -> assertFailure message
+          Right captured -> do
+            capturedStdout captured @?= BS8.pack "ac"
+            capturedStderr captured @?= BS8.pack "b"
+            capturedOutputText captured @?= "abc"
     , testCase "runShellCommandCaptured decodes invalid UTF-8 leniently" $ do
         result <- runShellCommandCaptured "/" "printf '\\377'"
         case result of
