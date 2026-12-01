@@ -6,6 +6,7 @@ module TestSupport
   , withPseudoTerminalOutput
   , stdoutLlmOutput
   , testHttpClient
+  , newTestMcpSessions
   , stripAnsi
   , captureStdout
   , captureStderr
@@ -14,6 +15,7 @@ module TestSupport
   , assertNotInfix
   , testJobId
   , testToolRuntime
+  , testToolRuntimeWith
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, takeMVar, withMVar)
@@ -26,7 +28,7 @@ import Hutian.Jobs (JobId, jobIdFromInt)
 import Hutian.Jobs.Runtime (JobRuntime)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Llm (LlmOutput (..))
-import Hutian.Mcp (newMcpSessionCache)
+import Hutian.Mcp (McpSessionCache, newMcpSessionCache)
 import Hutian.Output (Output)
 import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Exec (ToolRuntime (..))
@@ -94,6 +96,10 @@ stripAnsi (character : rest) = character : stripAnsi rest
 {-# NOINLINE testHttpClient #-}
 testHttpClient :: HttpClient
 testHttpClient = unsafePerformIO newHttpClient
+
+-- | A fresh MCP session cache sharing the test connection pool.
+newTestMcpSessions :: IO McpSessionCache
+newTestMcpSessions = newMcpSessionCache testHttpClient
 
 -- | Stream LLM output to the test process's own stdout and stderr, so the
 -- capture helpers can observe it.
@@ -220,7 +226,19 @@ testToolRuntime
   -> Output
   -> IO ToolRuntime
 testToolRuntime directory jobs transcript output = do
-  mcpSessions <- newMcpSessionCache testHttpClient
+  sessions <- newTestMcpSessions
+  testToolRuntimeWith sessions directory jobs transcript output
+
+-- | A runtime that shares an existing MCP session cache, for tests that
+-- discover a server before building the runtime.
+testToolRuntimeWith
+  :: McpSessionCache
+  -> FilePath
+  -> JobRuntime
+  -> Maybe Transcript
+  -> Output
+  -> IO ToolRuntime
+testToolRuntimeWith sessions directory jobs transcript output =
   pure
     ToolRuntime
       { toolRuntimeJobs = jobs
@@ -231,7 +249,7 @@ testToolRuntime directory jobs transcript output = do
       , toolRuntimeShellTimeoutSeconds = defaultShellTimeoutSeconds
       , toolRuntimeInterrupt = Nothing
       , toolRuntimeOutput = output
-      , toolRuntimeMcpSessions = mcpSessions
+      , toolRuntimeMcpSessions = sessions
       , toolRuntimeHttp = testHttpClient
       , toolRuntimeRecord = recordTranscriptMaybe transcript
       , toolRuntimeSubagent = \_ _ _ _ -> pure (Left "not configured")

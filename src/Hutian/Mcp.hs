@@ -2,13 +2,16 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | HTTP client for remote MCP servers. Discovery happens before a model turn;
--- tool calls use the session id from that handshake. Calls to one server share
--- that session and may run concurrently; only a session refresh is serialized.
+-- tool calls use the session id from that handshake. The session cache is the
+-- only owner of session state, so a discovered server cannot carry a stale
+-- duplicate. Calls to one server share that session and may run concurrently;
+-- only a session refresh is serialized.
 module Hutian.Mcp
   ( discoverMcpServers
   , McpSessionCache
   , newMcpSessionCache
   , McpToolOutcome (..)
+  , lookupMcpSession
   , callMcpToolWithSessions
   ) where
 
@@ -98,46 +101,50 @@ nextMcpRequestId =
 -- | Discover every configured MCP server concurrently. Results keep the
 -- configuration order so the advertised tool order is stable. A server that
 -- fails to answer does not hold up the others, and an unexpected exception is
--- rethrown only after every thread has been joined.
-discoverMcpServers :: HttpClient -> (String -> IO ()) -> [McpServerConfig] -> IO [McpServer]
-discoverMcpServers http report configs = do
-  let manager = httpManager http
+-- rethrown only after every thread has been joined. The session cache is the
+-- only owner of session ids; discovery stores what the handshake returned.
+discoverMcpServers :: McpSessionCache -> (String -> IO ()) -> [McpServerConfig] -> IO [McpServer]
+discoverMcpServers sessions report configs = do
   slots <- forM configs $ \config -> do
     slot <- newEmptyMVar
     _ <- forkIO $ do
       outcome <-
-        try (discoverServer manager report config)
+        try (discoverServer sessions report config)
           :: IO (Either SomeException McpServer)
       putMVar slot outcome
     pure slot
   outcomes <- mapM takeMVar slots
   mapM (either throwIO pure) outcomes
 
-discoverServer :: Manager -> (String -> IO ()) -> McpServerConfig -> IO McpServer
-discoverServer manager report config
+discoverServer :: McpSessionCache -> (String -> IO ()) -> McpServerConfig -> IO McpServer
+discoverServer sessions report config
   | mcpServerPolicy config == ToolDeny = pure (emptyServer config)
   | otherwise = do
+      let manager = httpManager (cacheHttp sessions)
+          key = mcpServerUrl config
       initialized <- initializeServer manager config
       case initialized of
         Left failure -> reportFailure failure >> pure (emptyServer config)
         Right session -> do
+          storeMcpSession sessions key session
           listId <- nextMcpRequestId
           listed <-
             postMcp manager config session listId (mcpListToolsRequest listId)
           case listed of
             Left failure -> do
               reportFailure failure
-              pure (McpServer config [] session)
-            Right (session', result) ->
+              pure (McpServer config [])
+            Right (session', result) -> do
+              storeMcpSession sessions key (session' <|> session)
               case parseTools result of
                 Left failure -> do
                   reportFailure failure
-                  pure (McpServer config [] (session' <|> session))
+                  pure (McpServer config [])
                 Right tools -> do
                   let (uniqueTools, duplicates) = uniqueMcpTools config tools
                   mapM_ (reportDuplicate report config) duplicates
                   reportUnknownHandlers report config uniqueTools
-                  pure (McpServer config uniqueTools (session' <|> session))
+                  pure (McpServer config uniqueTools)
   where
     reportFailure failure =
       report ("mcp " ++ mcpServerName config ++ ": " ++ mcpErrorText failure)
@@ -164,7 +171,7 @@ initializeServer manager config = do
           pure (Right (notifiedSession <|> session))
 
 emptyServer :: McpServerConfig -> McpServer
-emptyServer config = McpServer config [] Nothing
+emptyServer config = McpServer config []
 
 -- | Report handler keys that do not match a tool discovered on the server.
 -- The handler stays in the configuration but never runs.
@@ -239,24 +246,21 @@ newMcpSessionCache http =
 sessionKey :: McpServer -> String
 sessionKey = mcpServerUrl . mcpServerConfig
 
-lookupMcpSession :: McpSessionCache -> McpServer -> IO (Maybe McpSessionId)
-lookupMcpSession cache server = do
+-- | Look up the session for one server URL. Discovery stores an entry for every
+-- server it reaches, so an absent entry means the server has no session id.
+lookupMcpSession :: McpSessionCache -> String -> IO (Maybe McpSessionId)
+lookupMcpSession cache key = do
   sessions <- readMVar (cacheSessions cache)
-  pure
-    ( Map.findWithDefault
-        (mcpServerSession server)
-        (sessionKey server)
-        sessions
-    )
+  pure (Map.findWithDefault Nothing key sessions)
 
-storeMcpSession :: McpSessionCache -> McpServer -> Maybe McpSessionId -> IO ()
-storeMcpSession cache server session =
-  modifyMVar_ (cacheSessions cache) (pure . Map.insert (sessionKey server) session)
+storeMcpSession :: McpSessionCache -> String -> Maybe McpSessionId -> IO ()
+storeMcpSession cache key session =
+  modifyMVar_ (cacheSessions cache) (pure . Map.insert key session)
 
 -- | Run an action under the server's refresh lock. Tool calls do not take this
 -- lock; it only makes concurrent session refreshes single-flight.
-withServerLock :: McpSessionCache -> McpServer -> IO a -> IO a
-withServerLock cache server action = do
+withServerLock :: McpSessionCache -> String -> IO a -> IO a
+withServerLock cache key action = do
   lock <-
     modifyMVar (cacheLocks cache) $ \locks ->
       case Map.lookup key locks of
@@ -265,8 +269,6 @@ withServerLock cache server action = do
           created <- newMVar ()
           pure (Map.insert key created locks, created)
   withMVar lock (const action)
-  where
-    key = sessionKey server
 
 -- | Call one discovered MCP tool and return its typed outcome. A Streamable
 -- HTTP server answers 404 after it closes an idle session; in that case a new
@@ -281,7 +283,7 @@ callMcpToolWithSessions
   -> IO (Either McpError McpToolOutcome)
 callMcpToolWithSessions cache server tool arguments = do
   let manager = httpManager (cacheHttp cache)
-  session <- lookupMcpSession cache server
+  session <- lookupMcpSession cache key
   firstId <- nextMcpRequestId
   first <- postMcp manager config session firstId (request firstId)
   case first of
@@ -313,10 +315,11 @@ callMcpToolWithSessions cache server tool arguments = do
     Right (session', value) -> finish (session' <|> session) value
   where
     config = mcpServerConfig server
+    key = sessionKey server
     request identifier = mcpCallToolRequest identifier (mcpToolName tool) arguments
 
     finish session value = do
-      storeMcpSession cache server session
+      storeMcpSession cache key session
       pure (mcpToolOutcome value)
 
     -- The MCP Streamable HTTP transport requires a client to start a new
@@ -334,8 +337,8 @@ refreshMcpSession
   -> McpSessionId
   -> IO (Either McpError (Maybe McpSessionId))
 refreshMcpSession cache manager server stale =
-  withServerLock cache server $ do
-    current <- lookupMcpSession cache server
+  withServerLock cache key $ do
+    current <- lookupMcpSession cache key
     if current /= Just stale
       then pure (Right current)
       else do
@@ -343,8 +346,10 @@ refreshMcpSession cache manager server stale =
         case refreshed of
           Left failure -> pure (Left failure)
           Right newSession -> do
-            storeMcpSession cache server newSession
+            storeMcpSession cache key newSession
             pure (Right newSession)
+  where
+    key = sessionKey server
 
 -- * HTTP transport
 

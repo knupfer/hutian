@@ -479,7 +479,6 @@ tests =
                   McpServer
                     serverConfig
                     [McpTool "search" "Search" (object [])]
-                    Nothing
                 catalog =
                   withMcpServers
                     [server]
@@ -1146,7 +1145,6 @@ demoServer =
   McpServer
     { mcpServerConfig = demoServerConfig
     , mcpServerTools = [demoSearch]
-    , mcpServerSession = Nothing
     }
 
 demoSearch :: McpTool

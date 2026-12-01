@@ -88,6 +88,9 @@ All notable changes to Hutian are documented here. The format follows
   the unreachable policy branch for configured subagents. Catalog caching keys
   on a canonical encoding of the agent's identity and tools instead of derived
   `Show` text.
+- MCP session ids are owned only by the session cache: discovery stores the
+  handshake session and `McpServer` no longer carries a duplicate snapshot that
+  could drift.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

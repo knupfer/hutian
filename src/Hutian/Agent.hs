@@ -115,25 +115,25 @@ data PromptPresentation
 -- | Discover every MCP server in a catalog and replace its configured entries
 -- with the discovery results. The reporter carries diagnostics through the
 -- caller's output, so they stay in call order during a concurrent turn.
-discoverCatalog :: HttpClient -> (String -> IO ()) -> ToolCatalog -> IO ToolCatalog
-discoverCatalog http report catalog = do
+discoverCatalog :: McpSessionCache -> (String -> IO ()) -> ToolCatalog -> IO ToolCatalog
+discoverCatalog sessions report catalog = do
   servers <-
     discoverMcpServers
-      http
+      sessions
       report
       (map mcpServerConfig (catalogMcp catalog))
   pure (withMcpServers servers catalog)
 
 -- | Discover the MCP tools configured by a tool configuration.
-discoverTools :: HttpClient -> Output -> ToolConfig -> IO ToolCatalog
-discoverTools http output =
-  discoverCatalog http (outputDiagnostic output) . toolCatalog
+discoverTools :: McpSessionCache -> Output -> ToolConfig -> IO ToolCatalog
+discoverTools sessions output =
+  discoverCatalog sessions (outputDiagnostic output) . toolCatalog
 
 -- | Replace the settings' catalog with one whose MCP servers are discovered.
-discoverMcpSettings :: HttpClient -> LlmSettings -> IO LlmSettings
-discoverMcpSettings http settings = do
+discoverMcpSettings :: McpSessionCache -> LlmSettings -> IO LlmSettings
+discoverMcpSettings sessions settings = do
   -- Startup discovery happens before any turn, so it reports directly.
-  tools <- discoverCatalog http consoleWriteErrorLine (settingTools settings)
+  tools <- discoverCatalog sessions consoleWriteErrorLine (settingTools settings)
   pure settings {settingTools = tools}
 
 runInput :: RuntimeEnv -> InputMode -> String -> Conversation -> IO Conversation
@@ -323,7 +323,7 @@ runAgent env output record parent presentation agentName agent prompt = do
     cachedToolCatalog
       (envToolCatalogs env)
       toolKey
-      (discoverTools (envHttp env) output (agentTools agent))
+      (discoverTools (envMcpSessions env) output (agentTools agent))
   let childContext = subagentContext parent agentName
       subagentSettings =
         (envSettings env)

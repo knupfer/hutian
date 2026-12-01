@@ -27,7 +27,7 @@ import Hutian.Mcp
   ( McpToolOutcome (..)
   , callMcpToolWithSessions
   , discoverMcpServers
-  , newMcpSessionCache
+  , lookupMcpSession
   )
 import Hutian.Output (interactiveOutput, silentOutput)
 import Hutian.Policy (ToolPolicy (..))
@@ -71,8 +71,8 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import TestSupport
   ( stripAnsi
-  , testHttpClient
-  , testToolRuntime
+  , newTestMcpSessions
+  , testToolRuntimeWith
   , withPseudoTerminalOutput
   , withTemporaryDirectory
   )
@@ -93,23 +93,23 @@ tests =
                   }
               config = defaultToolConfig {toolMcp = [server]}
           logs <- newIORef []
+          sessions <- newTestMcpSessions
           discovered <-
             discoverMcpServers
-              testHttpClient
+              sessions
               (\message -> modifyIORef' logs (message :))
               (toolMcp config)
           readIORef logs >>= (@?= [])
           case discovered of
             [discoveredServer] -> do
-              mcpServerSession discoveredServer
-                @?= Just (mcpSessionIdFromString "test-session")
+              lookupMcpSession sessions (mcpServerUrl server)
+                >>= (@?= Just (mcpSessionIdFromString "test-session"))
               map mcpToolName (mcpServerTools discoveredServer) @?= ["search"]
               case mcpServerTools discoveredServer of
                 searchTool : _ -> do
-                  cache <- newMcpSessionCache testHttpClient
                   result <-
                     callMcpToolWithSessions
-                      cache
+                      sessions
                       discoveredServer
                       searchTool
                       (object ["query" .= ("haskell" :: String)])
@@ -143,12 +143,13 @@ tests =
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
           logs <- newIORef []
+          sessions <- newTestMcpSessions
           discovered <-
             discoverMcpServers
-              testHttpClient
+              sessions
               (\message -> modifyIORef' logs (message :))
               [server]
-          discovered @?= [McpServer server [] Nothing]
+          discovered @?= [McpServer server []]
           messages <- readIORef logs
           assertBool
             "the initialization failure is reported"
@@ -168,16 +169,16 @@ tests =
                   , mcpServerPolicy = ToolAllow
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
-          discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
-          cache <- newMcpSessionCache testHttpClient
+          sessions <- newTestMcpSessions
+          discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
           case discovered of
             [discoveredServer] ->
               case mcpServerTools discoveredServer of
                 searchTool : _ -> do
                   let arguments = object ["query" .= ("haskell" :: String)]
-                  callMcpToolWithSessions cache discoveredServer searchTool arguments
+                  callMcpToolWithSessions sessions discoveredServer searchTool arguments
                     >>= (@?= Right (McpToolSucceeded "Found results"))
-                  callMcpToolWithSessions cache discoveredServer searchTool arguments
+                  callMcpToolWithSessions sessions discoveredServer searchTool arguments
                     >>= (@?= Right (McpToolSucceeded "Found results"))
                   bodies <- reverse <$> readIORef requests
                   let initializeBodies =
@@ -212,9 +213,10 @@ tests =
                   , mcpHandlers = HandlerConfigs (Map.fromList [("missing", handler)])
                   }
           logs <- newIORef []
+          sessions <- newTestMcpSessions
           servers <-
             discoverMcpServers
-              testHttpClient
+              sessions
               (\message -> modifyIORef' logs (message :))
               [server]
           messages <- readIORef logs
@@ -247,11 +249,17 @@ tests =
                       , mcpServerPolicy = ToolAllow
                       , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
                       }
-              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
+              sessions <- newTestMcpSessions
+              discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
               received <- newIORef Nothing
               transcript <- openTranscript (directory </> "session")
               base <-
-                testToolRuntime directory jobs (Just transcript) interactiveOutput
+                testToolRuntimeWith
+                  sessions
+                  directory
+                  jobs
+                  (Just transcript)
+                  interactiveOutput
               withPseudoTerminalOutput $ \readOutput -> do
                 let runtime =
                       base
@@ -312,8 +320,9 @@ tests =
                       , mcpServerPolicy = ToolAllow
                       , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
                       }
-              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
-              base <- testToolRuntime directory jobs Nothing silentOutput
+              sessions <- newTestMcpSessions
+              discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
+              base <- testToolRuntimeWith sessions directory jobs Nothing silentOutput
               let runtime =
                     base
                       { toolRuntimeMaxToolResultBytes = 128
@@ -358,9 +367,10 @@ tests =
                       , mcpServerPolicy = ToolAllow
                       , mcpHandlers = HandlerConfigs (Map.fromList [("search", handler)])
                       }
-              discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
+              sessions <- newTestMcpSessions
+              discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
               handled <- newIORef False
-              base <- testToolRuntime directory jobs Nothing silentOutput
+              base <- testToolRuntimeWith sessions directory jobs Nothing silentOutput
               let runtime =
                     base
                       { toolRuntimeHandler =
@@ -389,12 +399,13 @@ tests =
                 , mcpHandlers = HandlerConfigs Map.empty
                 }
         logs <- newIORef []
+        sessions <- newTestMcpSessions
         discovered <-
           discoverMcpServers
-            testHttpClient
+            sessions
             (\message -> modifyIORef' logs (message :))
             [server]
-        discovered @?= [McpServer server [] Nothing]
+        discovered @?= [McpServer server []]
         readIORef logs >>= (@?= [])
     , testCase "same-turn MCP calls to one server run concurrently" $
         withConcurrentMcpUpstream $ \port requests maxActive -> do
@@ -405,13 +416,15 @@ tests =
                   , mcpServerPolicy = ToolAllow
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
-          discovered <- discoverMcpServers testHttpClient (\_ -> pure ()) [server]
+          sessions <- newTestMcpSessions
+          discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
           case discovered of
             [_] -> do
               writeIORef maxActive 0
               withTemporaryDirectory "hutian-mcp-concurrent" $ \directory ->
                 withJobRuntime directory directory $ \jobs -> do
-                  runtime <- testToolRuntime directory jobs Nothing silentOutput
+                  runtime <-
+                    testToolRuntimeWith sessions directory jobs Nothing silentOutput
                   let catalog =
                         withMcpServers
                           discovered
@@ -455,9 +468,10 @@ tests =
                   , mcpHandlers = HandlerConfigs Map.empty
                   }
           writeIORef maxActive 0
+          sessions <- newTestMcpSessions
           servers <-
             discoverMcpServers
-              testHttpClient
+              sessions
               (\_ -> pure ())
               [config "a", config "b"]
           map (mcpServerName . mcpServerConfig) servers

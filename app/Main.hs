@@ -76,7 +76,8 @@ main = do
     Left message -> failLaunch message
     Right (launch, promptWords) -> do
       httpClient <- newHttpClient
-      settings <- discoverMcpSettings httpClient (launchLlm launch)
+      mcpSessions <- newMcpSessionCache httpClient
+      settings <- discoverMcpSettings mcpSessions (launchLlm launch)
       -- The launcher starts the shell in /source. Leave it before the session
       -- begins so the long-lived process does not pin that mount in gVisor;
       -- each command enters the working directory for its own lifetime.
@@ -98,7 +99,6 @@ main = do
         recordTranscriptMaybe transcript (TranscriptSessionStarted sessionInfo)
         interruptFlag <- newInterruptFlag
         installInterruptHandler interruptFlag
-        mcpSessions <- newMcpSessionCache httpClient
         toolCatalogs <- newToolCatalogCache
         notices <- newMVar []
         let notifyJob job = do

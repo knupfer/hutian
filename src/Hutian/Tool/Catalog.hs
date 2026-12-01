@@ -46,10 +46,11 @@ import Hutian.Tool.Config
   )
 
 -- | A server keeps its immutable configuration next to the discovery result.
+-- Session state is owned by 'Hutian.Mcp.McpSessionCache', so discovery cannot
+-- leave a second, stale copy of the session id behind.
 data McpServer = McpServer
   { mcpServerConfig :: McpServerConfig
   , mcpServerTools :: [McpTool]
-  , mcpServerSession :: Maybe McpSessionId
   }
   deriving stock (Eq, Show)
 
@@ -113,7 +114,7 @@ toolCatalog config =
     { catalogShell = toolShell config
     , catalogWebfetch = toolWebfetch config
     , catalogSubagents = toolSubagent config
-    , catalogMcp = [McpServer server [] Nothing | server <- toolMcp config]
+    , catalogMcp = [McpServer server [] | server <- toolMcp config]
     }
 
 -- | Replace the configured servers with their discovery results.
