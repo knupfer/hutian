@@ -4,4 +4,4 @@
 module Hutian.Version (hutianVersion) where
 
 hutianVersion :: String
-hutianVersion = "0.11.0.0"
+hutianVersion = "0.12.0.0"
