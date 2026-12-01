@@ -9,7 +9,7 @@ module Hutian.Tool.Exec
   , runToolCallsWith
   ) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkFinally)
 import Control.Concurrent.STM
   ( STM
   , TMVar
@@ -24,16 +24,12 @@ import Control.Concurrent.STM
   , readTVar
   , retry
   , takeTMVar
+  , tryPutTMVar
   , tryReadTQueue
   , writeTQueue
   , writeTVar
   )
-import Control.Exception
-  ( SomeException
-  , displayException
-  , onException
-  , try
-  )
+import Control.Exception (SomeException, finally, onException)
 import Control.Monad (forM, when)
 import Data.Aeson (Value)
 import Hutian.Conversation
@@ -43,6 +39,7 @@ import Hutian.Conversation
   , appendToolResult
   )
 import Hutian.Context (TurnContext)
+import Hutian.Http.Error (trySync)
 import Hutian.Interrupt (InterruptFlag, raceInterruptWith)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
@@ -109,10 +106,7 @@ import Hutian.Transcript
   , ToolResult (..)
   , TranscriptEvent (..)
   )
-import Hutian.Transcript.Recorder
-  ( Transcript
-  , recordTranscriptMaybe
-  )
+import Hutian.Transcript.Recorder (Transcript)
 import Hutian.Web (fetchResultText, fetchUrl)
 import Hutian.Verbosity
   ( RenderMode (..)
@@ -145,8 +139,10 @@ data ToolRuntime = ToolRuntime
   -- | How calls, results, and approval questions are presented.
   , toolRuntimeOutput :: Output
   , toolRuntimeMcpSessions :: McpSessionCache
-  -- | Structured recording, independent of what the terminal displays.
+  -- | Structured recording, independent of what the terminal displays. The
+  -- recorder callback lets a batched call queue events for ordered replay.
   , toolRuntimeTranscript :: Maybe Transcript
+  , toolRuntimeRecord :: TranscriptEvent -> IO ()
   -- | The output sink is explicit so a batched call can queue a nested agent's
   -- output and present it when the call reaches the front.
   , toolRuntimeSubagent :: Output -> SubagentConfig -> String -> IO (Either String String)
@@ -160,7 +156,7 @@ runToolCallsWith runtime catalog =
   runToolCallsPlanned (planToolWith catalog) runtime
 
 recordTool :: ToolRuntime -> TranscriptEvent -> IO ()
-recordTool runtime = recordTranscriptMaybe (toolRuntimeTranscript runtime)
+recordTool = toolRuntimeRecord
 
 -- | The human-facing tool name. MCP calls use the dotted display name in the
 -- transcript, matching the handler and subagent context paths.
@@ -201,13 +197,15 @@ data CallQueue = CallQueue
 data QueuedEvent
   = QueuedPresent OutputEvent
   | QueuedDiagnostic String
+  | QueuedTranscript TranscriptEvent
   | QueuedAskCommand TurnContext String String (TMVar ToolApproval)
   | QueuedAskApproval (TMVar ToolApproval)
 
 -- | One call's outcome, kept next to its request while the batch is presented.
 data BatchOutcome = BatchOutcome
   { batchOutcomeCall :: ToolCall
-  , batchOutcomeResult :: Either SomeException (ToolRun, Conversation)
+  , batchOutcomeResult :: Either String (ToolRun, Conversation)
+  , batchOutcomeAborted :: Bool
   }
 
 -- | The queued output for one call and the slot its outcome is delivered in.
@@ -258,18 +256,61 @@ runToolCallBatch planner runtime conversation calls = do
   workers <- forM calls $ \call -> do
     queue <- newCallQueue
     result <- newEmptyTMVarIO
-    _ <- forkIO (runBatchWorker planner runtime queue result call)
+    _ <-
+      forkFinally
+        (runBatchWorker planner runtime queue result call)
+        (finishAbortedWorker planner runtime queue result call)
     pure (queue, result)
-  outcomes <- presentBatch (toolRuntimeOutput runtime) workers
+  outcomes <-
+    presentBatch
+      (toolRuntimeRecord runtime)
+      (toolRuntimeOutput runtime)
+      workers
   let conversation' = foldl appendBatchOutcome conversation outcomes
       status
         | any outcomeAborted outcomes = ToolsAborted
         | otherwise = ToolsCompleted
   pure (status, conversation')
 
+-- | Deliver an aborted outcome if a worker died before it could publish one.
+-- This is the asynchronous-exception path: 'trySync' in the worker deliberately
+-- rethrows cancellation, but the presenter must still be released.
+finishAbortedWorker
+  :: (ToolCall -> ToolPlan)
+  -> ToolRuntime
+  -> CallQueue
+  -> TMVar BatchOutcome
+  -> ToolCall
+  -> Either SomeException ()
+  -> IO ()
+finishAbortedWorker planner runtime queue result call outcome =
+  case outcome of
+    Right () -> pure ()
+    Left _ -> do
+      inserted <-
+        atomically
+          ( tryPutTMVar
+              result
+              (BatchOutcome call (Left abortedToolMessage) True)
+          )
+      when inserted $ do
+        recordTool
+          runtime {toolRuntimeRecord = enqueueEvent queue . QueuedTranscript}
+          ( TranscriptToolResult
+              (toolRuntimeContext runtime)
+              ( ToolResult
+                  (toolCallId call)
+                  (planDisplayName (planner call) call)
+                  ToolFailed
+                  abortedToolMessage
+              )
+          )
+          `finally` atomically (writeTVar (callQueueDone queue) True)
+
 -- | Run one call on its own thread. Its output goes to its queue, and the
--- presenter replays it when the call reaches the front. An exception becomes an
--- ordered diagnostic plus a recorded and returned result.
+-- presenter replays it when the call reaches the front. A synchronous exception
+-- becomes an ordered diagnostic plus a recorded result; asynchronous exceptions
+-- are left to the worker finalizer.
 runBatchWorker
   :: (ToolCall -> ToolPlan)
   -> ToolRuntime
@@ -279,30 +320,42 @@ runBatchWorker
   -> IO ()
 runBatchWorker planner runtime queue result call = do
   let plan = planner call
-      innerRuntime = runtime {toolRuntimeOutput = queuedOutput queue}
+      recordIntoQueue = enqueueEvent queue . QueuedTranscript
+      innerRuntime =
+        runtime
+          { toolRuntimeOutput = queuedOutput queue
+          , toolRuntimeRecord = recordIntoQueue
+          }
   -- Starting from an empty conversation leaves exactly this call's result in
   -- the returned conversation, so the presenter can append results in request
   -- order without copying the shared prefix for every call.
   outcome <-
-    try (runToolCallWithPlan innerRuntime [] call plan)
-      :: IO (Either SomeException (ToolRun, Conversation))
+    trySync (runToolCallWithPlan innerRuntime [] call plan)
   case outcome of
-    Left exception -> do
-      let message = exceptionMessage exception
-      recordTool runtime
+    Left message -> do
+      let toolMessage = toolError message
+      recordTool innerRuntime
         ( TranscriptToolResult
             (toolRuntimeContext runtime)
             ( ToolResult
                 (toolCallId call)
                 (planDisplayName plan call)
                 ToolFailed
-                message
+                toolMessage
             )
         )
-      enqueueEvent queue (QueuedDiagnostic message)
+      enqueueEvent queue (QueuedDiagnostic toolMessage)
     Right _ -> pure ()
   atomically (writeTVar (callQueueDone queue) True)
-  atomically (putTMVar result (BatchOutcome call outcome))
+  atomically
+    ( putTMVar
+        result
+        ( BatchOutcome
+            call
+            (either (Left . toolError) Right outcome)
+            False
+        )
+    )
 
 -- | Replay the calls in request order and collect their outcomes. Once a call
 -- aborts the turn, the rest of the batch is drained without presentation and
@@ -310,21 +363,22 @@ runBatchWorker planner runtime queue result call = do
 -- still finish because they already started. A presentation failure abandons
 -- the queues so no worker is left blocked on an approval that can never be
 -- shown.
-presentBatch :: Output -> [BatchWorker] -> IO [BatchOutcome]
-presentBatch baseOutput workers =
+presentBatch :: (TranscriptEvent -> IO ()) -> Output -> [BatchWorker] -> IO [BatchOutcome]
+presentBatch recordTranscript baseOutput workers =
   presentAll False workers `onException` mapM_ (abandonQueue . fst) workers
   where
     presentAll _ [] = pure []
     presentAll aborted ((queue, result) : rest) = do
-      replayCall baseOutput aborted queue
+      replayCall recordTranscript baseOutput aborted queue
       outcome <- atomically (takeTMVar result)
       (outcome :) <$> presentAll (aborted || outcomeAborted outcome) rest
 
 -- | Replay one call's queued events. The head call's output appears as it is
 -- produced; the other calls wait here in request order. Once the turn is
--- aborted, the rest of the batch is drained silently.
-replayCall :: Output -> Bool -> CallQueue -> IO ()
-replayCall baseOutput aborted queue = go
+-- aborted, the rest of the batch is drained silently, but transcript events are
+-- still recorded so the structured history has a result for every request.
+replayCall :: (TranscriptEvent -> IO ()) -> Output -> Bool -> CallQueue -> IO ()
+replayCall recordTranscript baseOutput aborted queue = go
   where
     go = do
       event <- atomically (nextQueuedEvent queue)
@@ -338,6 +392,8 @@ replayCall baseOutput aborted queue = go
     handle (QueuedDiagnostic message)
       | aborted = pure ()
       | otherwise = outputDiagnostic baseOutput message
+    handle (QueuedTranscript event) =
+      recordTranscript event
     handle (QueuedAskCommand context name command answer) =
       answerAsk answer (outputConfirmToolCommand baseOutput context name command)
     handle (QueuedAskApproval answer) =
@@ -367,24 +423,29 @@ abandonQueue queue = atomically (writeTVar (callQueueAbandoned queue) True)
 -- shown.
 outcomeAborted :: BatchOutcome -> Bool
 outcomeAborted outcome =
-  case batchOutcomeResult outcome of
-    Right (ToolsAborted, _) -> True
-    _ -> False
+  batchOutcomeAborted outcome
+    || case batchOutcomeResult outcome of
+      Right (ToolsAborted, _) -> True
+      _ -> False
 
--- | Add one call's result in request order. A call that threw still gets a
--- result, so the model has an answer for every request it made.
+-- | Add one call's result in request order. An aborted call gets the standard
+-- abort result; a synchronous failure gets its error text; successful calls
+-- append exactly what they produced.
 appendBatchOutcome :: Conversation -> BatchOutcome -> Conversation
-appendBatchOutcome current outcome =
-  case batchOutcomeResult outcome of
-    Right (_, produced) -> current ++ produced
-    Left exception ->
+appendBatchOutcome current outcome
+  | batchOutcomeAborted outcome =
       appendToolResult
         (toolCallId (batchOutcomeCall outcome))
-        (exceptionMessage exception)
+        abortedToolMessage
         current
-
-exceptionMessage :: SomeException -> String
-exceptionMessage = toolError . displayException
+  | otherwise =
+      case batchOutcomeResult outcome of
+        Right (_, produced) -> current ++ produced
+        Left message ->
+          appendToolResult
+            (toolCallId (batchOutcomeCall outcome))
+            message
+            current
 
 -- | The presentation and approval behavior for one action. Building it from the
 -- action in one exhaustive match keeps the planner, terminal prompts, and

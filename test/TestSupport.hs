@@ -29,7 +29,7 @@ import Hutian.Output (Output)
 import Hutian.Shell (defaultShellTimeoutSeconds)
 import Hutian.Tool.Exec (ToolRuntime (..))
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
-import Hutian.Transcript.Recorder (Transcript)
+import Hutian.Transcript.Recorder (Transcript, recordTranscriptMaybe)
 import Hutian.Verbosity (Verbosity (..))
 import System.Directory
   ( createDirectory
@@ -224,6 +224,7 @@ testToolRuntime directory jobs transcript output = do
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = mcpSessions
       , toolRuntimeTranscript = transcript
+      , toolRuntimeRecord = recordTranscriptMaybe transcript
       , toolRuntimeSubagent = \_ _ _ -> pure (Left "not configured")
       , toolRuntimeHandler = \_ _ _ _ _ -> pure (Left "not configured")
       }

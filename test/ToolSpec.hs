@@ -11,6 +11,7 @@ import Control.Concurrent.MVar
   , readMVar
   , tryPutMVar
   )
+import Control.Exception (AsyncException (ThreadKilled), throwIO)
 import Control.Monad (void, when)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
@@ -838,6 +839,42 @@ tests =
               "\"callId\":\"call-1\"" `isInfixOf` jsonl
             assertBool "second result" $
               "\"callId\":\"call-2\"" `isInfixOf` jsonl
+    , testCase "batched transcript events keep request order" $
+        withTemporaryDirectory "hutian-batch-transcript-order" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            transcript <- openTranscript (directory </> "session")
+            let catalog =
+                  toolCatalog
+                    (defaultToolConfig {toolShell = ToolAllow})
+            runtime <- testToolRuntime directory jobs (Just transcript) silentOutput
+            _ <-
+              runToolCallsWith
+                runtime
+                catalog
+                emptyConversation
+                [ shellCallWith "call-1" "sleep 0.1; printf one"
+                , shellCallWith "call-2" "printf two"
+                ]
+            closeTranscript transcript
+            jsonl <- readFile (directory </> "session.jsonl")
+            let entries = lines jsonl
+                findLine needles =
+                  elemIndex
+                    True
+                    [ all (`isInfixOf` entry) needles
+                    | entry <- entries
+                    ]
+                request1 = findLine ["\"type\":\"tool.request\"", "\"id\":\"call-1\""]
+                result1 = findLine ["\"type\":\"tool.result\"", "\"callId\":\"call-1\""]
+                request2 = findLine ["\"type\":\"tool.request\"", "\"id\":\"call-2\""]
+                result2 = findLine ["\"type\":\"tool.result\"", "\"callId\":\"call-2\""]
+                before first second =
+                  case (first, second) of
+                    (Just left, Just right) -> left < right
+                    _ -> False
+            assertBool "the first request precedes its result" (before request1 result1)
+            assertBool "the first result precedes the second request" (before result1 request2)
+            assertBool "the second request precedes its result" (before request2 result2)
     , testCase "one failing call does not discard the others" $
         withTemporaryDirectory "hutian-batch-exception" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -863,6 +900,30 @@ tests =
             length texts @?= 2
             assertBool "the thrown call is reported" (any ("boom" `isInfixOf`) texts)
             assertBool "the other call still returns" ("fine" `isInfixOf` concat texts)
+    , testCase "an asynchronous worker cancellation aborts the batch without hanging" $
+        withTemporaryDirectory "hutian-batch-async" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
+            let asyncRuntime =
+                  runtime
+                    { toolRuntimeSubagent = \_ _ _ -> throwIO ThreadKilled
+                    }
+                catalog =
+                  toolCatalog
+                    (defaultToolConfig {toolShell = ToolAllow, toolSubagent = [cheapAgent]})
+            (status, conversation) <-
+              runToolCallsWith
+                asyncRuntime
+                catalog
+                emptyConversation
+                [ subagentCallWith "call-1" "boom"
+                , shellCallWith "call-2" "printf ok"
+                ]
+            status @?= ToolsAborted
+            let texts = resultTexts conversation
+            assertBool
+              "the cancelled call reports an abort"
+              (any (abortedToolMessage `isInfixOf`) texts)
     , testCase "a refused call does not stop the others" $
         withTemporaryDirectory "hutian-batch-refuse" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do

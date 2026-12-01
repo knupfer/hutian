@@ -246,6 +246,7 @@ toolRuntime env context =
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
     , toolRuntimeTranscript = envTranscript env
+    , toolRuntimeRecord = recordTranscriptMaybe (envTranscript env)
     , toolRuntimeSubagent = runSubagent env context
     , toolRuntimeHandler = runResultHandler env context
     }
