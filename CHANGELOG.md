@@ -94,6 +94,9 @@ All notable changes to Hutian are documented here. The format follows
 - Tool definitions are built as typed function records and encoded once, so
   attaching a handler description is a field update instead of nested JSON key
   surgery.
+- The declared `base` lower bound now matches the `Prelude`'s `foldl'` export,
+  the README LiquidHaskell list matches the verified modules, and Nix rejects
+  shell timeouts above one day.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

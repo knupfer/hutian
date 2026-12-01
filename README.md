@@ -492,10 +492,11 @@ report because some suites redirect stdout/stderr or install signal handlers.
 `haskell-lint` runs HLint; `nix-lint` runs Statix and DeadNix. LiquidHaskell
 verifies the pure modules `Hutian.Ansi`, `Hutian.Cli`, `Hutian.Command`,
 `Hutian.Completion`, `Hutian.Conversation`, `Hutian.Editor`, `Hutian.History`,
-`Hutian.Jobs`, `Hutian.Key`, `Hutian.Llm.Request`, `Hutian.Llm.Settings`,
-`Hutian.Llm.Stream`, `Hutian.Paths`, `Hutian.Policy`, `Hutian.Prompt`,
-`Hutian.Relay.Protocol`, and `Hutian.Tool`. All checks also run during
-`nix build`, and `nix flake check` runs them with the package build.
+`Hutian.Jobs`, `Hutian.Json`, `Hutian.Key`, `Hutian.Llm.Request`,
+`Hutian.Llm.Settings`, `Hutian.Llm.Stream`, `Hutian.Paths`, `Hutian.Policy`,
+`Hutian.Prompt`, `Hutian.Relay.Protocol`, `Hutian.Tool`, and `Hutian.Width`.
+All checks also run during `nix build`, and `nix flake check` runs them with the
+package build.
 
 The package uses `GHC2021` and compiles with strict warnings and `-Werror`.
 

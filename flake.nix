@@ -14,6 +14,7 @@
       ];
       forAllSystems = lib.genAttrs systems;
       pkgsFor = system: nixpkgs.legacyPackages.${system};
+      maximumShellTimeoutSeconds = 24 * 60 * 60;
 
       # Every option is mandatory. The groups also list the only accepted keys,
       # so a misspelled or stale option fails instead of being ignored. Keep
@@ -321,9 +322,16 @@
           transcript = checked "output.transcript" "a boolean" builtins.isBool output.transcript;
           modelName = checked "agent.model" "a non-empty string" isNonEmptyString agent.model;
           shellTimeoutSeconds =
-            checked "agent.shellTimeoutSeconds" "a positive integer" (
-              value: builtins.isInt value && value > 0
-            ) agent.shellTimeoutSeconds;
+            checked
+              "agent.shellTimeoutSeconds"
+              "an integer from 1 to ${toString maximumShellTimeoutSeconds}"
+              (
+                value:
+                builtins.isInt value
+                  && value > 0
+                  && value <= maximumShellTimeoutSeconds
+              )
+              agent.shellTimeoutSeconds;
           systemPrompt = checked "agent.systemPrompt" "a string" builtins.isString agent.systemPrompt;
           tools = checkedTools "agent.tools" agent.tools;
         };
@@ -741,6 +749,20 @@
             (contains "\"shell\":\"deny\"" (configFile deniedToolPolicyLauncher "hutian-tools"))
             (contains "hutian-llm-relay" deniedToolPolicyLauncher)
           ];
+
+          shell-timeout = check "shell-timeout" [
+            (contains "--shell-timeout-seconds ${toString maximumShellTimeoutSeconds}" (
+              withAgent { shellTimeoutSeconds = maximumShellTimeoutSeconds; }
+            ))
+          ];
+
+          shell-timeout-rejected =
+            checkRejected "shell-timeout-rejected" "hutian: shell timeouts above one day must be rejected"
+              [
+                (withAgent { shellTimeoutSeconds = 0; })
+                (withAgent { shellTimeoutSeconds = -1; })
+                (withAgent { shellTimeoutSeconds = maximumShellTimeoutSeconds + 1; })
+              ];
 
           web-tools-option = check "web-tools-option" [
             (contains "\"webfetch\":\"allow\"" (configFile allowedWebfetchLauncher "hutian-tools"))
