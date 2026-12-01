@@ -49,6 +49,7 @@ import Hutian.Json
   )
 import Hutian.Tool.Catalog (McpTool (..))
 import Hutian.Tool.Schema (FunctionTool, functionTool, functionToolValue)
+import Hutian.Version (hutianVersion)
 
 -- | The protocol revision used for Streamable HTTP servers.
 mcpProtocolVersion :: String
@@ -90,7 +91,7 @@ mcpInitializeRequest identifier =
           , "clientInfo"
               .= object
                 [ "name" .= ("hutian" :: String)
-                , "version" .= ("0.11" :: String)
+                , "version" .= hutianVersion
                 ]
           ]
     ]

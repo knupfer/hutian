@@ -112,6 +112,7 @@ library
       Hutian.Transcript
       Hutian.Transcript.Recorder
       Hutian.Verbosity
+      Hutian.Version
       Hutian.Web
       Hutian.Width
   build-depends:
@@ -167,6 +168,7 @@ test-suite hutian-shell-test
       MarkdownSpec
       McpProtocolSpec
       McpSpec
+      Paths_hutian_shell
       PathsSpec
       PolicySpec
       PromptSpec
@@ -181,8 +183,11 @@ test-suite hutian-shell-test
       ToolSpec
       TranscriptSpec
       VerbositySpec
+      VersionSpec
       WebSpec
       WireSpec
+  autogen-modules:
+      Paths_hutian_shell
   hs-source-dirs:   test
   build-depends:
       aeson

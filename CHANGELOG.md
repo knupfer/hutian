@@ -97,6 +97,9 @@ All notable changes to Hutian are documented here. The format follows
 - The declared `base` lower bound now matches the `Prelude`'s `foldl'` export,
   the README LiquidHaskell list matches the verified modules, and Nix rejects
   shell timeouts above one day.
+- Outbound client identification uses one package-version value for the web
+  `User-Agent` and MCP `clientInfo`, and the test suite checks it against
+  Cabal's generated version.
 - Tool presentation, approval, and denial text now come from one exhaustive
   `ToolAction` descriptor, so adding an action cannot silently bypass an
   approval prompt. The shell-only test compatibility helpers (`planTool`,

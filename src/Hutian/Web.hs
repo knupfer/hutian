@@ -16,6 +16,7 @@ import Hutian.Http.Client (HttpClient, httpManager)
 import Hutian.Http.Error (trySync)
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Render (trailingNewline)
+import Hutian.Version (hutianVersion)
 import Network.HTTP.Client
   ( Request (..)
   , Response (..)
@@ -63,7 +64,7 @@ fetchUrl http url = do
             initialRequest
               { method = "GET"
               , requestHeaders =
-                  [ ("User-Agent", "hutian/0.11")
+                  [ ("User-Agent", BS8.pack ("hutian/" ++ hutianVersion))
                   , ("Accept", "*/*")
                   ]
               , responseTimeout = responseTimeoutMicro webTimeoutMicros

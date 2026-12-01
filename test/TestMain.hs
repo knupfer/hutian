@@ -37,6 +37,7 @@ import qualified ToolConfigSpec
 import qualified ToolSpec
 import qualified TranscriptSpec
 import qualified VerbositySpec
+import qualified VersionSpec
 import qualified WebSpec
 import qualified WireSpec
 
@@ -86,6 +87,7 @@ main = do
         , ToolSpec.tests
         , TranscriptSpec.tests
         , VerbositySpec.tests
+        , VersionSpec.tests
         , WebSpec.tests
         , WireSpec.tests
         , InterruptSpec.tests
