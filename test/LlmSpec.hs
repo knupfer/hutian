@@ -477,6 +477,13 @@ unitTests =
         apiFor (LlmUrl "https://example.test/api/v1/chat/completions") @?= ChatApi
         apiFor (LlmUrl "https://example.test/v1/chat/completions-extra") @?= CompletionApi
         apiFor (LlmUrl "https://example.test/v1/chat/completions/") @?= ChatApi
+    , testCase "urlPath excludes the scheme, authority, query, and fragment" $ do
+        urlPath (LlmUrl "https://example.test/v1/chat/completions?stream=true#part")
+          @?= "/v1/chat/completions"
+        urlPath (LlmUrl "https://example.test")
+          @?= ""
+        urlPath (LlmUrl "https://example.test/")
+          @?= "/"
     , testCase "chat request body has system and user messages" $
         case requestBodyFor (testSettings ChatApi (shellTools ToolDeny) "test-model" "system rules") emptyConversation "hello" of
           Object body -> do

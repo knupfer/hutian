@@ -17,8 +17,6 @@ import Hutian.Console
   , consoleFlush
   , consoleWrite
   , consoleWriteErrorLine
-  , consoleWriteSystemPrompt
-  , consoleWriteToolDefinitions
   , resetTerminal
   )
 import Hutian.Context (TurnContext (MainContext))
@@ -37,8 +35,8 @@ import Hutian.Llm
   ( LaunchSettings (..)
   , LlmSettings (..)
   , ModelName (..)
-  , SystemPrompt (..)
   , loadLlmLaunch
+  , systemPromptFor
   )
 import Hutian.Mcp (newMcpSessionCache)
 import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
@@ -143,12 +141,11 @@ runInteractive env notices = do
           , sessionConversation = emptyConversation
           }
   when (settingVerbosity settings == VerbosityHigh) $ do
-    consoleWriteSystemPrompt
-      MainContext
-      (unSystemPrompt (settingSystemPrompt settings))
-    consoleWriteToolDefinitions
-      MainContext
-      (toolDefinitionsText (settingTools settings))
+    let output = envOutput env
+    outputPresent output (PresentSystemPrompt MainContext (systemPromptFor settings))
+    outputPresent
+      output
+      (PresentToolDefinitions MainContext (toolDefinitionsText (settingTools settings)))
   runSession
     (sessionEffects env commands notices)
     session

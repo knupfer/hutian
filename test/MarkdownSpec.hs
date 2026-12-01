@@ -241,6 +241,17 @@ unitTests =
         assertBool "expected rule style" ("\ESC[2;38;2;127;132;156m" `isInfixOf` rule)
         stripAnsi quoted @?= "> quoted\n"
         stripAnsi rule @?= "---\n"
+    , testCase "a thematic break needs one repeated marker character" $ do
+        let mixed = renderAll "-*_\n"
+            spaced = renderAll "- - -\n"
+        assertBool
+          "mixed markers should not use the rule style"
+          (not ("\ESC[2;38;2;127;132;156m" `isInfixOf` mixed))
+        stripAnsi mixed @?= "-*_\n"
+        assertBool
+          "spaced copies of one marker are a rule"
+          ("\ESC[2;38;2;127;132;156m" `isInfixOf` spaced)
+        stripAnsi spaced @?= "- - -\n"
     , testCase "underscore italics, strikethrough, and links are highlighted" $ do
         let source = "_italic_ ~~gone~~ [text](https://example.test)\n"
             rendered = renderAll source

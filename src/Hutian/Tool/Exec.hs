@@ -304,6 +304,9 @@ runBatchWorker
 runBatchWorker planner runtime queue result call = do
   let plan = planner call
       innerRuntime = runtime {toolRuntimeOutput = queuedOutput queue}
+  -- Starting from an empty conversation leaves exactly this call's result in
+  -- the returned conversation, so the presenter can append results in request
+  -- order without copying the shared prefix for every call.
   outcome <-
     try (runToolCallWithPlan innerRuntime [] call plan)
       :: IO (Either SomeException (ToolRun, Conversation))
@@ -592,14 +595,12 @@ runToolCallWithPlan runtime conversation call plan = do
               finishRaw message
 
     runJobsTool = do
-      present (PresentToolLabel context "jobs")
       present (PresentResultLabel context "jobs" ToolOutput)
       current <- listJobs jobs
       when showOutputBody (present (PresentJobList current))
       finishRaw (jobListResult current)
 
     runJobOutputTool target requestedLines requestedWait = do
-      present (PresentToolLabel context "job_output")
       present (PresentResultLabel context "job_output" ToolOutput)
       result <- readJobOutput jobs target requestedLines requestedWait
       case result of
@@ -609,7 +610,6 @@ runToolCallWithPlan runtime conversation call plan = do
           finishRaw (jobOutputResult job output' truncation)
 
     runJobKillTool target = do
-      present (PresentToolLabel context "job_kill")
       present (PresentResultLabel context "job_kill" ToolOutput)
       result <- killJob jobs target
       case result of

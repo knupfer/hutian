@@ -42,6 +42,7 @@ import Hutian.Conversation (ToolCall (..))
 import Hutian.Json
   ( decodeUtf8LenientText
   , jsonInt
+  , jsonText
   , lookupBoolField
   , lookupField
   , lookupObject
@@ -190,7 +191,7 @@ extractError value =
     Just (String message) -> Just message
     Just (Object nested) ->
       lookupTextField "message" nested
-        <|> Just (Text.pack (show (Object nested)))
+        <|> Just (Text.pack (jsonText (Object nested)))
     _ -> Nothing
 
 -- | Extract tool-call fragments from either a bare delta object or the deltas

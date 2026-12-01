@@ -18,7 +18,7 @@ module Hutian.Llm.Settings
 import qualified Data.Aeson as Aeson
 import Data.Char (isControl, isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Text.Read (readMaybe)
@@ -384,10 +384,13 @@ stripScheme text
 authorityOf :: String -> String
 authorityOf = takeWhile (`notElem` ['/', '?', '#'])
 
--- | The path of a URL without its query or fragment.
+-- | The path of a URL without its scheme, authority, query, or fragment. A
+-- value without a scheme is treated as a path already.
 urlPath :: LlmUrl -> String
 urlPath (LlmUrl url) =
-  takeWhile (`notElem` ['?', '#']) . dropWhile (`notElem` ['/', '?', '#']) $ url
+  let withoutScheme = fromMaybe url (stripScheme url)
+   in takeWhile (`notElem` ['?', '#'])
+        (dropWhile (`notElem` ['/', '?', '#']) withoutScheme)
 
 llmUsage :: String
 llmUsage =

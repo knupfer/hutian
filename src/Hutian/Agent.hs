@@ -299,14 +299,19 @@ runAgent
   -> String
   -> IO (Either String String)
 runAgent env output parent presentation agentName agent prompt = do
-  let cacheKey =
+  -- The name is only unique within one tool namespace. Nested configurations
+  -- may reuse it, so the cached catalog is keyed by the agent's tools as well;
+  -- otherwise the second agent would inherit the first agent's policies and
+  -- discovered MCP servers.
+  let agentKind =
         case presentation of
-          SubagentPromptPresentation -> "subagent:" ++ agentName
-          HandlerPromptPresentation _ -> "handler:" ++ agentName
+          SubagentPromptPresentation -> "subagent"
+          HandlerPromptPresentation _ -> "handler"
+      toolKey = agentKind ++ ":" ++ agentName ++ ":" ++ show (agentTools agent)
   tools <-
     cachedToolCatalog
       (envToolCatalogs env)
-      cacheKey
+      toolKey
       (discoverTools output (agentTools agent))
   let childContext = subagentContext parent agentName
       subagentSettings =

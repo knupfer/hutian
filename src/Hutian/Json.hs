@@ -5,13 +5,10 @@ module Hutian.Json
   , jsonText
   , objectField
   , lookupField
-  , textField
-  , stringField
   , lookupTextField
   , lookupObject
   , lookupArray
   , lookupBoolField
-  , objectArray
   , lookupObjectArray
   , decodeUtf8Lenient
   , decodeUtf8LenientText
@@ -84,24 +81,10 @@ lookupTextField key fields =
     Just (String text) -> Just text
     _ -> Nothing
 
--- | A string field of a JSON value, decoded as text.
-textField :: Text.Text -> Value -> Maybe Text.Text
-textField key (Object fields) = lookupTextField key fields
-textField _ _ = Nothing
-
--- | A string field of a JSON object, decoded as a 'String'.
-stringField :: Text.Text -> Value -> Maybe String
-stringField key = fmap Text.unpack . textField key
-
 -- | The object elements of an array field of a JSON object.
 lookupObjectArray :: Text.Text -> KeyMap.KeyMap Value -> [KeyMap.KeyMap Value]
 lookupObjectArray key fields =
   [item | Object item <- fromMaybe [] (lookupArray key fields)]
-
--- | The object elements of an array field of a JSON value.
-objectArray :: Text.Text -> Value -> [KeyMap.KeyMap Value]
-objectArray key (Object fields) = lookupObjectArray key fields
-objectArray _ _ = []
 
 -- | Decode bytes as UTF-8, replacing malformed sequences instead of failing.
 decodeUtf8LenientText :: BS.ByteString -> Text.Text

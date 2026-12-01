@@ -45,6 +45,7 @@ import Hutian.Jobs
   , maxJobOutputLines
   , maxJobWaitSeconds
   , waitSeconds
+  , waitSecondsValue
   )
 import Hutian.Mcp.Protocol (mcpToolDefinition, mcpToolFunctionName, sanitizeName)
 import Hutian.Policy (ToolPolicy (..), toolPolicyAdvertised)
@@ -68,6 +69,7 @@ import Hutian.Tool.Config
   , handlerConfigFor
   )
 import Hutian.Tool.Error (toolError)
+import Hutian.Tool.Schema (functionTool, integerProperty, stringProperty)
 
 -- | Whether a shell command should block the current turn or run as a job.
 data CommandMode
@@ -333,32 +335,6 @@ commandTool name description =
         ]
     )
 
-functionTool :: String -> String -> Value -> Value
-functionTool name description parameters =
-  object
-    [ "type" .= ("function" :: String)
-    , "function" .=
-        object
-          [ "name" .= (name :: String)
-          , "description" .= (description :: String)
-          , "parameters" .= parameters
-          ]
-    ]
-
-stringProperty :: String -> Value
-stringProperty description =
-  object
-    [ "type" .= ("string" :: String)
-    , "description" .= (description :: String)
-    ]
-
-integerProperty :: String -> Value
-integerProperty description =
-  object
-    [ "type" .= ("integer" :: String)
-    , "description" .= (description :: String)
-    ]
-
 -- | Resolve a model tool name against the catalog. Unknown names return
 -- 'Nothing'; MCP and subagent names are matched against their configured
 -- catalogs.
@@ -531,31 +507,49 @@ argumentsObject call =
     _ -> Left "tool arguments are not a JSON object"
 
 jobIdFrom :: KeyMap Value -> Either String JobId
-jobIdFrom arguments =
-  case KeyMap.lookup "job_id" arguments of
-    Nothing -> Left "missing integer argument: job_id"
-    Just value ->
-      case (Aeson.fromJSON value :: Result Int) of
-        Success identifier ->
-          case jobIdFromInt identifier of
-            Just jobId -> Right jobId
-            Nothing -> Left "job_id must be a positive integer"
-        _ -> Left "job_id must be a positive integer"
+jobIdFrom arguments = do
+  identifier <-
+    requiredIntArgument
+      "job_id"
+      "job_id must be a positive integer"
+      arguments
+  case jobIdFromInt identifier of
+    Just jobId -> Right jobId
+    Nothing -> Left "job_id must be a positive integer"
 
 linesFrom :: KeyMap Value -> Either String LineCount
 linesFrom arguments =
-  case KeyMap.lookup "lines" arguments of
-    Nothing -> Right defaultJobOutputLines
-    Just value ->
-      case (Aeson.fromJSON value :: Result Int) of
-        Success requested -> Right (lineCount requested)
-        _ -> Left "lines must be an integer"
+  lineCount
+    <$> optionalIntArgument
+      "lines"
+      (lineCountValue defaultJobOutputLines)
+      arguments
 
 waitSecondsFrom :: KeyMap Value -> Either String WaitSeconds
 waitSecondsFrom arguments =
-  case KeyMap.lookup "wait_seconds" arguments of
-    Nothing -> Right defaultJobWaitSeconds
-    Just value ->
-      case (Aeson.fromJSON value :: Result Int) of
-        Success requested -> Right (waitSeconds requested)
-        _ -> Left "wait_seconds must be an integer"
+  waitSeconds
+    <$> optionalIntArgument
+      "wait_seconds"
+      (waitSecondsValue defaultJobWaitSeconds)
+      arguments
+
+-- | Read a required integer argument. The failure message covers values that
+-- are present but not integers, so callers can describe their domain.
+requiredIntArgument :: String -> String -> KeyMap Value -> Either String Int
+requiredIntArgument name invalidMessage arguments =
+  case KeyMap.lookup (AesonKey.fromText (Text.pack name)) arguments of
+    Nothing -> Left ("missing integer argument: " ++ name)
+    Just value -> parseIntValue invalidMessage value
+
+-- | Read an optional integer argument, falling back when it is absent.
+optionalIntArgument :: String -> Int -> KeyMap Value -> Either String Int
+optionalIntArgument name fallback arguments =
+  case KeyMap.lookup (AesonKey.fromText (Text.pack name)) arguments of
+    Nothing -> Right fallback
+    Just value -> parseIntValue (name ++ " must be an integer") value
+
+parseIntValue :: String -> Value -> Either String Int
+parseIntValue invalidMessage value =
+  case (Aeson.fromJSON value :: Result Int) of
+    Success result -> Right result
+    Error _ -> Left invalidMessage

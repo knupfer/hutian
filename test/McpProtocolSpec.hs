@@ -102,6 +102,10 @@ tests =
               ]
           )
           @?= Right "MCP tool error: nope"
+    , testCase "structured content is returned as JSON text" $
+        mcpToolResultText
+          (object ["structuredContent" .= object ["answer" .= (42 :: Int)]])
+          @?= Right "{\"answer\":42}"
     , testCase "typed errors format consistently" $ do
         mcpErrorText (McpHttpError 502 "bad gateway")
           @?= "HTTP 502: bad gateway"

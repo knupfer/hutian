@@ -42,7 +42,7 @@ import Hutian.Highlight
   , sanitize
   , sanitizeChar
   )
-import Hutian.Width (charDisplayWidth, displayWidth)
+import Hutian.Width (displayWidth, takeWidth)
 
 data MarkdownState = MarkdownState
   { markdownFence :: Maybe FenceBuffer
@@ -288,11 +288,20 @@ listStreamSettled line parts =
   not (null (listRest parts)) && not (couldBeRule line)
 
 couldBeRule :: String -> Bool
-couldBeRule line = onlyRuleCharacters (filter (not . isSpace) line)
+couldBeRule = couldBeRuleMarker . filter (not . isSpace)
+
+-- | Whether a compact line is a run of one marker character, so it can still
+-- become a thematic break. A mixed run such as @-*_@ is an ordinary
+-- paragraph and may stream immediately.
+couldBeRuleMarker :: String -> Bool
+couldBeRuleMarker compact =
+  case compact of
+    [] -> False
+    marker : rest -> isRuleCharacter marker && all (== marker) rest
 
 -- | A prefix that 'classifyLine' still calls a paragraph but that can grow into
 -- a block construct. A bare digit run can become an ordered list, and a run of
--- rule characters can become a thematic break.
+-- one rule character can become a thematic break.
 ambiguousLineStart :: String -> Bool
 ambiguousLineStart line =
   onlyDigits line || couldBeRule line
@@ -304,10 +313,6 @@ onlyDigits line =
   case dropWhile (== ' ') line of
     [] -> False
     rest -> all isDigit rest
-
-onlyRuleCharacters :: String -> Bool
-onlyRuleCharacters compact =
-  not (null compact) && all isRuleCharacter compact
 
 -- | The longest prefix that inline markup parses the same way whether or not
 -- more text follows. It stops before an opening delimiter that has not closed
@@ -555,7 +560,7 @@ renderFenceMarker context line =
 isHorizontalRule :: String -> Bool
 isHorizontalRule line =
   let compact = filter (not . isSpace) line
-   in length compact >= 3 && all isRuleCharacter compact
+   in length compact >= 3 && couldBeRuleMarker compact
 
 -- | The characters a thematic break is made of. Shared with the streaming
 -- scanner so a short run of them is not emitted as prose.
@@ -906,25 +911,13 @@ widestIndex = go 0 Nothing
 
 wrapCell :: Int -> String -> [String]
 wrapCell width text
-  | width <= 0 = [text]
   | null text = [""]
-  | otherwise = go [] [] 0 text
+  | width <= 0 = [text]
+  | otherwise = go text
   where
-    go wrapped current used input =
-      case input of
-        [] -> reverse (reverse current : wrapped)
-        character : rest ->
-          let characterWidth = charDisplayWidth character
-           in if characterWidth > 0
-                && used + characterWidth > width
-                && not (null current)
-                then go (reverse current : wrapped) [] 0 input
-                else
-                  go
-                    wrapped
-                    (character : current)
-                    (used + characterWidth)
-                    rest
+    go input =
+      let (chunk, rest) = takeWidth width input
+       in chunk : if null rest then [] else go rest
 
 trim :: String -> String
 trim = dropWhile isSpace . dropWhileEnd isSpace

@@ -36,14 +36,15 @@ import Data.List (intercalate)
 import qualified Data.Text as Text
 import Hutian.Json
   ( jsonInt
+  , jsonText
   , lookupArray
   , lookupBoolField
   , lookupField
   , lookupObject
   , lookupTextField
-  , textField
   )
 import Hutian.Tool.Catalog (McpTool (..))
+import Hutian.Tool.Schema (functionTool)
 
 -- | The protocol revision used for Streamable HTTP servers.
 mcpProtocolVersion :: String
@@ -142,15 +143,10 @@ sanitizeName text =
 
 mcpToolDefinition :: String -> McpTool -> Value
 mcpToolDefinition serverName tool =
-  object
-    [ "type" .= ("function" :: String)
-    , "function"
-        .= object
-          [ "name" .= mcpToolFunctionName serverName (mcpToolName tool)
-          , "description" .= mcpToolDescription tool
-          , "parameters" .= mcpToolInputSchema tool
-          ]
-    ]
+  functionTool
+    (mcpToolFunctionName serverName (mcpToolName tool))
+    (mcpToolDescription tool)
+    (mcpToolInputSchema tool)
 
 -- | Decode a JSON-RPC response and return its @result@.
 parseJsonRpcResult :: Int -> Value -> Either McpError Value
@@ -191,8 +187,8 @@ errorText :: Value -> String
 errorText (Object fields) =
   case lookupTextField "message" fields of
     Just message -> Text.unpack message
-    _ -> show (Object fields)
-errorText value = show value
+    _ -> jsonText (Object fields)
+errorText value = jsonText value
 
 protocolError :: String -> Either McpError a
 protocolError = Left . McpProtocolError
@@ -221,8 +217,9 @@ parseTool tool@(Object fields) =
         Aeson.Error message -> protocolError ("invalid MCP tool: " ++ message)
 parseTool _ = protocolError "MCP tool is not an object"
 
--- | Turn a @tools/call@ result into text for the model. MCP servers return one or more
--- text content parts; other content types are shown as JSON so nothing is lost.
+-- | Turn a @tools/call@ result into text for the model. MCP servers return one
+-- or more content parts; text and resource parts are unwrapped, while other
+-- content types are labelled without copying their payload.
 mcpToolResultText :: Value -> Either McpError String
 mcpToolResultText value =
   case value of
@@ -230,7 +227,7 @@ mcpToolResultText value =
       let content =
             maybe [] (map contentText) (lookupArray "content" fields)
           structured =
-            maybe "" show (lookupField "structuredContent" fields)
+            maybe "" jsonText (lookupField "structuredContent" fields)
           text
             | null content = structured
             | otherwise = intercalate "\n" content
@@ -245,13 +242,15 @@ contentText (Object fields) =
     Just "resource" ->
       case lookupObject "resource" fields of
         Just resource ->
-          maybe (show (Object fields)) Text.unpack (textField "text" (Object resource))
-        _ -> show (Object fields)
+          maybe
+            (jsonText (Object fields))
+            Text.unpack
+            (lookupTextField "text" resource)
+        _ -> jsonText (Object fields)
     Just contentType ->
       "[MCP " ++ Text.unpack contentType ++ " content]"
-    _ -> show (Object fields)
-contentText value = show value
-
+    _ -> jsonText (Object fields)
+contentText value = jsonText value
 -- | Extract every non-empty @data:@ payload from a server-sent event body.
 -- MCP responses are one JSON document per event; multi-line data fields are
 -- joined. Servers also send comment or keep-alive events with empty data, which

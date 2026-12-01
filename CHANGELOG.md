@@ -45,6 +45,21 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Markdown thematic breaks now require one repeated marker character, so a
+  mixed run such as `-*_` stays prose. Table cell wrapping reuses the shared
+  `takeWidth` implementation instead of duplicating the width loop.
+- Built-in and MCP function schemas are built by one helper
+  (`Hutian.Tool.Schema`). MCP structured results and non-text fallbacks are
+  rendered as JSON instead of Haskell `show` output.
+- The high-verbosity startup block prints the exact system prompt sent with
+  requests, including the tool-concurrency rule. Job-tool start labels are no
+  longer printed twice.
+- Endpoint classification and the URL path check use the request path rather
+  than the full URL, so the scheme and authority cannot affect the chat API
+  decision.
+- Subagent and handler tool catalogs are cached by their tool configuration as
+  well as their name, so nested agents that reuse a name cannot share the wrong
+  policies or MCP servers.
 - The prompt editor now measures text in terminal cells, sharing the display
   width logic with Markdown tables. Wide characters such as CJK and emoji wrap
   and move the cursor correctly, and combining marks stay with the character
