@@ -486,6 +486,19 @@ unitTests =
         assertBool "expected fence style" ("\ESC[38;2;166;227;161m" `isInfixOf` concat rendered)
         length rendered @?= length rows
         map stripAnsi rendered @?= rows
+    , testCase "wrapped input rows keep inline styles across the wrap" $ do
+        let rendered = renderMarkdownRowsWrapped 6 ["**bold words**"]
+            boldStyle = "\ESC[1;38;2;249;226;175m"
+        length rendered @?= 3
+        map stripAnsi rendered @?= ["**bold", " words", "**"]
+        case rendered of
+          first : wrapped : _ -> do
+            assertBool "the first row starts the bold span" (boldStyle `isInfixOf` first)
+            assertBool "the wrapped row reopens the bold span" (boldStyle `isInfixOf` wrapped)
+          _ -> assertFailure "expected three wrapped rows"
+    , testCase "wrapped input rows count wide characters as two cells" $ do
+        let rendered = renderMarkdownRowsWrapped 4 ["日本語"]
+        map stripAnsi rendered @?= ["日本", "語"]
     ]
 
 propertyTests :: TestTree

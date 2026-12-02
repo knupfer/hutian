@@ -34,6 +34,7 @@ module Hutian.Editor
   , wrapLine
   , cursorPosition
   , physicalRows
+  , renderedLines
   , completionTarget
   , commandCompletionTarget
   , applyCompletion

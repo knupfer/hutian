@@ -11,6 +11,7 @@ module Hutian.Markdown
   , renderMarkdown
   , renderMarkdownWith
   , renderMarkdownRows
+  , renderMarkdownRowsWrapped
   , finishMarkdown
   , finishMarkdownWith
   ) where
@@ -42,7 +43,7 @@ import Hutian.Highlight
   , sanitize
   , sanitizeChar
   )
-import Hutian.Width (displayWidth, takeWidth)
+import Hutian.Width (charDisplayWidth, displayWidth, takeWidth)
 
 data MarkdownState = MarkdownState
   { markdownFence :: Maybe FenceBuffer
@@ -380,6 +381,87 @@ renderMarkdownRows = go Nothing
       | otherwise = go (Just (fence, language, row : body)) rest
     go (Just (_, language, body)) [] =
       highlightCode colours language (reverse body)
+
+-- | Highlight logical Markdown rows and wrap them to the given terminal width.
+-- Unlike 'renderMarkdownRows', the input rows are whole source lines, so inline
+-- markup can span the wrapped rows. Each output row reopens the style that was
+-- active where it starts; the caller still resets at the end of a row.
+renderMarkdownRowsWrapped :: Int -> [String] -> [String]
+renderMarkdownRowsWrapped width =
+  concatMap (wrapStyled (max 1 width)) . renderMarkdownRows
+
+-- | Wrap one styled row, carrying ANSI style across the wrap boundary. Only
+-- printable characters count toward the width; escape sequences are copied to
+-- the row where they take effect.
+wrapStyled :: Int -> String -> [String]
+wrapStyled width input
+  | null input = [""]
+  | otherwise = reverse (go [] "" 0 False "" "" input)
+  where
+    go chunks chunk used hasChar pending active rest =
+      case rest of
+        [] -> (chunk ++ pending) : chunks
+        '\ESC' : _ ->
+          let (escape, after) = ansiEscape rest
+           in go chunks chunk used hasChar (pending ++ escape) (advanceActive active escape) after
+        char : after ->
+          let charWidth = charDisplayWidth char
+           in if charWidth > 0 && hasChar && used + charWidth > width
+                then
+                  go
+                    (chunk : chunks)
+                    (active ++ pending)
+                    0
+                    False
+                    ""
+                    active
+                    (char : after)
+                else
+                  go
+                    chunks
+                    (chunk ++ pending ++ [char])
+                    (used + charWidth)
+                    True
+                    ""
+                    active
+                    after
+
+-- | Split one ANSI escape sequence from the start of a string. Incomplete
+-- sequences are kept as they are so a truncated paste cannot be lost.
+ansiEscape :: String -> (String, String)
+ansiEscape ('\ESC' : '[' : rest) =
+  let (parameters, after) = span isCsiParameter rest
+   in case after of
+        final : more -> ('\ESC' : '[' : parameters ++ [final], more)
+        [] -> ("\ESC[" ++ parameters, [])
+ansiEscape ('\ESC' : ']' : rest) =
+  let (body, after) = break isOscEnd rest
+   in case after of
+        '\a' : more -> ("\ESC]" ++ body ++ "\a", more)
+        '\ESC' : '\\' : more -> ("\ESC]" ++ body ++ "\ESC\\", more)
+        _ -> ("\ESC]" ++ body, [])
+ansiEscape ('\ESC' : character : rest) = (['\ESC', character], rest)
+ansiEscape input = splitAt 1 input
+
+isCsiParameter :: Char -> Bool
+isCsiParameter character = character < '@' || character > '~'
+
+isOscEnd :: Char -> Bool
+isOscEnd character = character == '\a' || character == '\ESC'
+
+-- | Track the SGR state that is still in effect. A full reset clears it; other
+-- SGR sequences append in order, so reopening them reproduces the state.
+advanceActive :: String -> String -> String
+advanceActive active escape
+  | escape `elem` ["\ESC[0m", "\ESC[m"] = ""
+  | isSgr escape = active ++ escape
+  | otherwise = active
+  where
+    isSgr value = case value of
+      '\ESC' : '[' : rest -> case reverse rest of
+        'm' : _ -> True
+        _ -> False
+      _ -> False
 
 finishMarkdown :: MarkdownState -> String
 finishMarkdown = finishMarkdownWith NormalMarkdown

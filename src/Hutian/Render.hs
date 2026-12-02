@@ -48,7 +48,7 @@ module Hutian.Render
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (toUpper)
-import Data.List (isSuffixOf)
+import Data.List (isSuffixOf, zip4)
 import Numeric (showHex)
 import qualified Hutian.Ansi as Ansi
 import Hutian.Context (TurnContext, isSubagentContext, pathPrefix)
@@ -58,11 +58,13 @@ import Hutian.Editor
   , initialPrompt
   , physicalRows
   , prefixCharacterCounts
+  , renderedLines
   , setPromptText
   , suggestionRowCount
   )
-import Hutian.Markdown (renderMarkdownRows)
+import Hutian.Markdown (renderMarkdownRowsWrapped)
 import Hutian.Highlight (highlightJsonText, highlightShellLine)
+import Hutian.Width (displayWidth)
 import System.Console.ANSI
   ( clearFromCursorToScreenEndCode
   , cursorDownCode
@@ -94,8 +96,7 @@ promptRenderText kind previousRow width prompt =
   ( moveUp
       ++ "\r"
       ++ reset
-      ++ concatMap renderRow (zip3 [0 :: Int ..] rows prefixCounts)
-      ++ clearToEnd
+      ++ renderRows (zip4 [0 :: Int ..] rows prefixCounts plainRows)
       ++ moveDown
       ++ "\r"
       ++ moveRight
@@ -103,6 +104,7 @@ promptRenderText kind previousRow width prompt =
   )
   where
     prefix = prefixFor kind
+    width' = max 1 width
     plainRows = physicalRows width prefix prompt
     (cursorRow, cursorColumn) = cursorPosition width prefix prompt
     total = length plainRows
@@ -115,7 +117,11 @@ promptRenderText kind previousRow width prompt =
         SubagentPrompt _ -> True
         _ -> False
     rows
-      | markdownRows = renderMarkdownRows (take inputRowCount plainRows) ++ drop inputRowCount plainRows
+      | markdownRows =
+          let styledRows =
+                renderMarkdownRowsWrapped width' (renderedLines prefix prompt)
+           in take inputRowCount (styledRows ++ repeat "")
+                ++ drop inputRowCount plainRows
       | otherwise = plainRows
     prefixCounts = prefixCharacterCounts width prefix plainRows
     moveUp = cursorUpCode previousRow
@@ -123,7 +129,13 @@ promptRenderText kind previousRow width prompt =
       | cursorRow < total - 1 = cursorUpCode (total - 1 - cursorRow)
       | otherwise = ""
     moveRight = cursorForwardCode cursorColumn
-    renderRow (index, row, prefixCount) =
+    -- Clear below before the last row is drawn. Clearing after a full-width
+    -- last row would start on the last cell, with a pending wrap, and erase
+    -- the final character.
+    renderRows [] = ""
+    renderRows [row] = clearToEnd ++ renderRow row
+    renderRows (row : rest) = renderRow row ++ renderRows rest
+    renderRow (index, row, prefixCount, plainRow) =
       let (prefixPart, rest) = splitAt prefixCount row
           prefixOutput
             | prefixCount > 0 = prefixForegroundFor kind ++ prefixPart ++ reset
@@ -143,10 +155,13 @@ promptRenderText kind previousRow width prompt =
           styleReset
             | '\ESC' `elem` restRendered = reset
             | otherwise = ""
+          clear
+            | displayWidth plainRow >= width' = ""
+            | otherwise = clearLine
           newline
             | index < total - 1 = "\n"
             | otherwise = ""
-       in prefixOutput ++ restRendered ++ styleReset ++ clearLine ++ newline
+       in prefixOutput ++ restRendered ++ styleReset ++ clear ++ newline
 
 -- | Render a command requested by the model as a dimmed prompt line, followed
 -- by a newline. Only user prompts and the top-level answer are not dimmed.

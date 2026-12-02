@@ -4,8 +4,9 @@ import Data.List (isInfixOf, isSuffixOf)
 import Hutian.Ansi (darkenColour, rgb)
 import qualified Hutian.Ansi as Ansi
 import Hutian.Context (TurnContext (MainContext), askLabel, contextPath, subagentContext)
-import Hutian.Editor (cursorPosition, initialPrompt, setPromptText)
+import Hutian.Editor (applyKey, cursorPosition, initialPrompt, setPromptText)
 import Hutian.Highlight (highlightJsonText)
+import Hutian.Key (Key (..))
 import Hutian.Render
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -44,6 +45,27 @@ tests =
         assertBool "preserves the markdown text" (all (`isInfixOf` stripped) (lines source))
         position @?= cursorPosition 80 "ask\n" prompt
         position @?= (3, 6)
+    , testCase "llm prompt keeps markdown styles across a wrapped line" $ do
+        let prompt = setPromptText "**bold words**" initialPrompt
+            (output, _) = promptRenderText LlmPrompt 0 6 prompt
+            boldStyle = "\ESC[1;38;2;249;226;175m"
+            wrappedRows = [row | row <- lines output, " words" `isInfixOf` stripAnsi row]
+        assertBool "expected a wrapped row" (not (null wrappedRows))
+        assertBool "the wrapped row reopens the bold span" (any (boldStyle `isInfixOf`) wrappedRows)
+    , testCase "a wrapped prompt row keeps its last character" $ do
+        let prompt = setPromptText "abcdef" initialPrompt
+            (output, _) = promptRenderText LlmPrompt 0 5 prompt
+        assertBool
+          "a full row is not cleared after its last character"
+          (not ("abcde\ESC[K" `isInfixOf` output))
+        assertBool "the full row ends at the newline" ("abcde\n" `isInfixOf` output)
+    , testCase "the final erase happens before a full last row" $ do
+        let prompt = applyKey KeyUp (setPromptText "x\nabcde" initialPrompt)
+            (output, _) = promptRenderText LlmPrompt 0 5 prompt
+        assertBool "the full last row is drawn" ("abcde" `isInfixOf` output)
+        assertBool
+          "nothing is erased after the full last row"
+          (not ("abcde\ESC[0J" `isInfixOf` output))
     , testCase "llm prompt highlights fenced code while typing" $ do
         let source = "```\nmain = putStrLn \"hi\"\n```"
             prompt = setPromptText source initialPrompt
