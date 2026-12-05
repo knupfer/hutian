@@ -715,6 +715,18 @@
           network-option = check "network-option" [
             (contains "GVISOR_NETWORK:-host" networkLauncher)
             (contains "network=none" noNetworkLauncher)
+            (contains "\"$relay_dir\" \"$network\"" networkLauncher)
+            (contains "network=$7" sandboxScript)
+            # Host networking shares the namespace, but the sandbox still reads
+            # its own resolver file. Mount the host configuration read-only so
+            # remote MCP servers and webfetch can resolve names.
+            (contains "--bind /etc/resolv.conf \"$rootfs/etc/resolv.conf\"" sandboxScript)
+            (contains "remount,bind,ro \"$rootfs/etc/resolv.conf\"" sandboxScript)
+            # The read-only rootfs must contain the mount target.
+            ''
+              rootfs=$(${gnugrep}/bin/grep -o -m 1 '/nix/store/[a-z0-9]*-hutian-rootfs' ${networkLauncher})
+              test -f "$rootfs/etc/resolv.conf"
+            ''
             (omits "sandbox.network = false must not allow GVISOR_NETWORK to re-enable networking"
               "GVISOR_NETWORK:-"
               noNetworkLauncher

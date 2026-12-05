@@ -3,6 +3,17 @@
 All notable changes to Hutian are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- With `sandbox.network = true`, the launcher now mounts the host's
+  `/etc/resolv.conf` read-only into the sandbox. gVisor shares the host network
+  namespace but still reads the resolver file from the sandbox rootfs, so its
+  absence made DNS lookups fall back to `127.0.0.1` and fail with
+  `Temporary failure in name resolution`. Remote MCP servers and webfetch can
+  now resolve hostnames.
+
 ## [0.12.0.0] - 2026-12-01
 
 ### Added

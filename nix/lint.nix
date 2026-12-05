@@ -45,7 +45,7 @@ let
     echo inner > "$src/child/file"
 
     # Writable: nested mounts and writes are preserved.
-    "$launcher" "$rootfs" "$closure" "$src" true false "" \
+    "$launcher" "$rootfs" "$closure" "$src" true false "" none \
       ${pkgs.bash}/bin/bash -c '
         set -e
         test "$(cat "$1/file")" = outer
@@ -55,7 +55,7 @@ let
       ' bash "$rootfs/source" "$src"
 
     # Read-only: writes through the root and the nested mount are rejected.
-    "$launcher" "$rootfs" "$closure" "$src" false false "" \
+    "$launcher" "$rootfs" "$closure" "$src" false false "" none \
       ${pkgs.bash}/bin/bash -c '
         set -e
         test "$(cat "$1/file")" = changed
@@ -71,7 +71,7 @@ let
     relay="$work/relay dir"
     mkdir -p "$relay" "$rootfs/run/hutian"
     echo relay > "$relay/file"
-    "$launcher" "$rootfs" "$closure" "$src" false false "$relay" \
+    "$launcher" "$rootfs" "$closure" "$src" false false "$relay" none \
       ${pkgs.bash}/bin/bash -c '
         set -e
         test "$(cat "$1/file")" = relay
@@ -158,7 +158,7 @@ in
         printf '%s\n' "$file" >> closure/store-paths
 
         ${pkgs.util-linux}/bin/unshare --user --map-root-user --mount --propagation private \
-          ${sandboxLauncher} "$PWD/rootfs" "$PWD/closure" "$PWD/source" true false "" \
+          ${sandboxLauncher} "$PWD/rootfs" "$PWD/closure" "$PWD/source" true false "" none \
           ${pkgs.bash}/bin/bash -c '
             set -e
             test "$(cat "$1")" = value-299

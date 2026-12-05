@@ -300,7 +300,9 @@ including commented subagent, MCP, and handler examples.
 
 `/source` is read-only unless `sandbox.writable = true`. `sandbox.network = false`
 is a hard gate: `GVISOR_NETWORK` cannot re-enable networking, but the host relay
-still carries model traffic.
+still carries model traffic. With `sandbox.network = true`, the host's
+`/etc/resolv.conf` is mounted read-only into the sandbox, so hostnames resolve
+inside gVisor's host network mode.
 
 `agent.tools.shell = "deny"` removes the shell tools from requests and refuses
 calls; term mode still works. `"ask"` requires approval per command (job listing
@@ -332,8 +334,10 @@ tools = {
 ```
 
 MCP discovery and calls run in the sandbox, so `sandbox.network = true` is needed
-for normal internet access. Use a local proxy when the server needs credentials
-or a fixed network path.
+for normal internet access. With networking enabled, the host resolver
+configuration is mounted read-only, so a URL such as
+`https://mcp.exa.ai/mcp` can be resolved. Use a local proxy when the server
+needs credentials or a fixed network path.
 
 ### Tool result handlers
 

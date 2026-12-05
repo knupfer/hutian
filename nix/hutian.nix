@@ -141,6 +141,9 @@ let
     chmod 755 "$out/bin/dumb-init"
     chmod 555 "$out/bin"
     printf '127.0.0.1 localhost\n::1 localhost\n' > "$out/etc/hosts"
+    # The launcher binds the host resolver configuration over this empty file
+    # when networking is enabled. The mount target must exist in the rootfs.
+    touch "$out/etc/resolv.conf"
 
     # Mountpoint for the host-side LLM relay socket. The launcher mounts a
     # private per-session directory here; no key material is ever inside it.
@@ -407,7 +410,7 @@ let
       # namespace and let gVisor recursively bind the rootfs into the sandbox.
       status=0
       ${pkgs.util-linux}/bin/unshare --user --map-root-user --mount --propagation private \
-        ${sandboxLauncher} "$rootfs" "$closure" "$source_dir" "$writable" "$nix_daemon" "$relay_dir" \
+        ${sandboxLauncher} "$rootfs" "$closure" "$source_dir" "$writable" "$nix_daemon" "$relay_dir" "$network" \
         "''${sandbox[@]}" || status=$?
 
       exit "$status"
