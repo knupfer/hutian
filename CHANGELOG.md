@@ -10,6 +10,9 @@ All notable changes to Hutian are documented here. The format follows
 - Markdown table cells now wrap at spaces and discard the space used for the
   break, so a wrapped row never begins with that space. A word longer than its
   column is kept whole instead of being split mid-word.
+- Table body rows alternate a very subtle grey-blue background, starting with
+  the first body row. The stripe covers all physical lines of a wrapped row and
+  survives inline style resets, while the header and separator stay unstriped.
 
 ## [0.12.0.1] - 2026-12-05
 

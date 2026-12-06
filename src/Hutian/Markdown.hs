@@ -822,12 +822,21 @@ renderTable context width table =
               widths
               HeaderCell
               (tableAlignments table)
+              ""
               headerChunks
           separator = renderSeparator context widths
+          stripe = Ansi.styleCode (coloursTableStripe (contextColours context))
           bodyLines =
-            concatMap
-              (renderPhysicalRows context widths BodyCell (tableAlignments table))
-              bodyChunks
+            concat
+              [ renderPhysicalRows
+                  context
+                  widths
+                  BodyCell
+                  (tableAlignments table)
+                  (if even index then stripe else "")
+                  chunks
+              | (index, chunks) <- zip [0 :: Int ..] bodyChunks
+              ]
        in headerLines ++ [separator] ++ bodyLines
   where
     base = contextBase context
@@ -838,10 +847,11 @@ renderPhysicalRows
   -> [Int]
   -> CellRole
   -> [Alignment]
+  -> String
   -> [[String]]
   -> [String]
-renderPhysicalRows context widths role alignments chunks =
-  [ renderOutput base (renderRow (chunksAt index))
+renderPhysicalRows context widths role alignments rowStyle chunks =
+  [ renderOutput base (restoreRowBackground rowStyle (renderRow (chunksAt index)))
   | index <- [0 .. height - 1]
   ]
   where
@@ -862,6 +872,18 @@ renderPhysicalRows context widths role alignments chunks =
               ++ pipe
           | (alignment, width, cell) <- zip3 alignments widths cells
           ]
+
+-- | Apply a row style and restore it after any full reset inside a cell. Inline
+-- LaTeX highlighting wraps its output in resets, which would otherwise punch a
+-- hole in a striped row's background.
+restoreRowBackground :: String -> String -> String
+restoreRowBackground "" rendered = rendered
+restoreRowBackground background rendered = background ++ go rendered
+  where
+    go input =
+      case breakOn reset input of
+        Just (before, after) -> before ++ reset ++ background ++ go after
+        Nothing -> input
 
 renderCell :: MarkdownContext -> CellRole -> Alignment -> Int -> String -> String
 renderCell context role alignment width raw =
@@ -1244,6 +1266,8 @@ data MarkdownColours = MarkdownColours
   , coloursMarker :: Ansi.Style
   , coloursLink :: Ansi.Style
   , coloursHeading :: Int -> Ansi.Style
+  , -- | A low-contrast background for alternating table body rows.
+    coloursTableStripe :: Ansi.Style
   , coloursScale :: Double
   }
 
@@ -1266,6 +1290,7 @@ normalColours =
     , coloursMarker = Ansi.bold <> Ansi.foreground (Ansi.rgb 250 179 135)
     , coloursLink = Ansi.underline <> Ansi.foreground (Ansi.rgb 148 226 213)
     , coloursHeading = headingColour
+    , coloursTableStripe = Ansi.background (Ansi.rgb 28 30 41)
     , coloursScale = 1
     }
 
@@ -1286,6 +1311,7 @@ darkenColours factor colours =
     , coloursMarker = Ansi.darkenStyle factor (coloursMarker colours)
     , coloursLink = Ansi.darkenStyle factor (coloursLink colours)
     , coloursHeading = Ansi.darkenStyle factor . coloursHeading colours
+    , coloursTableStripe = Ansi.darkenStyle factor (coloursTableStripe colours)
     , coloursScale = factor
     }
 

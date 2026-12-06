@@ -394,6 +394,55 @@ unitTests =
         assertBool
           ("the long word should not be split: " ++ show rendered)
           ("supercalifragilistic" `isInfixOf` rendered)
+    , testCase "table body rows alternate their background starting with the first" $ do
+        let source =
+              "| A | B |\n"
+                ++ "| --- | --- |\n"
+                ++ "| one | 1 |\n"
+                ++ "| two | 2 |\n"
+                ++ "| three | 3 |\n"
+                ++ "| four | 4 |"
+            expected =
+              "| A     | B   |\n"
+                ++ "| ----- | --- |\n"
+                ++ "| one   | 1   |\n"
+                ++ "| two   | 2   |\n"
+                ++ "| three | 3   |\n"
+                ++ "| four  | 4   |"
+            rendered = renderAll source
+            outputLines = lines rendered
+            stripeStyle = "\ESC[48;2;28;30;41m"
+        case outputLines of
+          headerLine : separatorLine : bodyLines -> do
+            map (stripeStyle `isInfixOf`) bodyLines @?= [True, False, True, False]
+            assertBool
+              "the header must not be striped"
+              (not (stripeStyle `isInfixOf` headerLine))
+            assertBool
+              "the separator must not be striped"
+              (not (stripeStyle `isInfixOf` separatorLine))
+          _ -> assertFailure "expected a header, separator, and body rows"
+        stripAnsi rendered @?= expected
+    , testCase "a wrapped striped row keeps its background on every line" $ do
+        let source =
+              "| A | B |\n"
+                ++ "| --- | --- |\n"
+                ++ "| one | alpha beta gamma |\n"
+                ++ "| two | alpha beta gamma |\n"
+            outputLines = lines (renderAllWidth 20 source)
+            stripeStyle = "\ESC[48;2;28;30;41m"
+        map (stripeStyle `isInfixOf`) (drop 2 outputLines) @?= [True, True, False, False]
+    , testCase "inline resets keep a striped row's background" $ do
+        let source = "| A | B |\n| --- | --- |\n| one | $x$ |\n| two | $y$ |"
+            outputLines = lines (renderAll source)
+            stripeStyle = "\ESC[48;2;28;30;41m"
+            resetStyle = "\ESC[0m"
+        case drop 2 outputLines of
+          stripedLine : _ ->
+            assertBool
+              ("the LaTeX reset must restore the stripe: " ++ show stripedLine)
+              ((resetStyle ++ stripeStyle) `isInfixOf` stripedLine)
+          _ -> assertFailure "expected two table body rows"
     , testCase "a table too wide for the terminal falls back to its source" $ do
         let source =
               "| A | B | C | D | E | F | G | H | I | J |\n"
