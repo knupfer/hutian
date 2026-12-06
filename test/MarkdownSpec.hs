@@ -380,16 +380,20 @@ unitTests =
         assertBool
           ("expected the header style after inline markup: " ++ show header)
           ((boldStyle ++ " X") `isInfixOf` header)
-    , testCase "tables wrap long cells to the available width" $ do
-        let source = "| A | B |\n| --- | --- |\n| 1 | 1234567890 |\n"
+    , testCase "tables wrap long cells at spaces" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | alpha beta gamma |\n"
+            expected =
+              "| A   | B          |\n"
+                ++ "| --- | ---------- |\n"
+                ++ "| 1   | alpha      |\n"
+                ++ "|     | beta gamma |"
+        stripAnsi (renderAllWidth 20 source) @?= expected
+    , testCase "table cells keep words longer than the column intact" $ do
+        let source = "| A | B |\n| --- | --- |\n| 1 | supercalifragilistic |\n"
             rendered = stripAnsi (renderAllWidth 15 source)
-            outputLines = lines rendered
         assertBool
-          ("table line exceeded the width: " ++ show outputLines)
-          (all ((<= 15) . length) outputLines)
-        assertBool
-          "the long cell should wrap"
-          ("12345" `isInfixOf` rendered && "67890" `isInfixOf` rendered)
+          ("the long word should not be split: " ++ show rendered)
+          ("supercalifragilistic" `isInfixOf` rendered)
     , testCase "a table too wide for the terminal falls back to its source" $ do
         let source =
               "| A | B | C | D | E | F | G | H | I | J |\n"

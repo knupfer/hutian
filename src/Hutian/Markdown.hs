@@ -976,15 +976,39 @@ widestIndex = go 0 Nothing
         Just (widest, _) | widest >= value -> go (index + 1) best rest
         _ -> go (index + 1) (Just (value, index)) rest
 
+-- | Wrap one table cell at spaces. A word that does not fit is kept whole,
+-- because breaking it would leave a fragment on a line that does not start at a
+-- space. A wrapped line never starts with the space that was consumed.
 wrapCell :: Int -> String -> [String]
 wrapCell width text
   | null text = [""]
   | width <= 0 = [text]
   | otherwise = go text
   where
-    go input =
-      let (chunk, rest) = takeWidth width input
-       in chunk : if null rest then [] else go rest
+    go input
+      | null input = []
+      | otherwise =
+          let (chunk, rest) = takeWidth width input
+           in if null rest
+                then [chunk]
+                else case splitLastSpace chunk of
+                  Just (line, afterChunk) ->
+                    line : go (dropSpaces (afterChunk ++ rest))
+                  Nothing ->
+                    -- The chunk is part of a word that extends past the width.
+                    -- Keep the whole word; only a following space ends the line.
+                    let (word, afterWord) = break (== ' ') rest
+                     in (chunk ++ word) : go (dropSpaces afterWord)
+
+    dropSpaces = dropWhile (== ' ')
+
+-- | Split at the last space, dropping that space. 'Nothing' means the chunk has
+-- no space to wrap at.
+splitLastSpace :: String -> Maybe (String, String)
+splitLastSpace text =
+  case break (== ' ') (reverse text) of
+    (_, []) -> Nothing
+    (after, _ : before) -> Just (reverse before, reverse after)
 
 trim :: String -> String
 trim = dropWhile isSpace . dropWhileEnd isSpace

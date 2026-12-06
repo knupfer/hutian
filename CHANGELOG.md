@@ -3,6 +3,14 @@
 All notable changes to Hutian are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Markdown table cells now wrap at spaces and discard the space used for the
+  break, so a wrapped row never begins with that space. A word longer than its
+  column is kept whole instead of being split mid-word.
+
 ## [0.12.0.1] - 2026-12-05
 
 ### Fixed
