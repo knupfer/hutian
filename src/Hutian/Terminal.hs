@@ -37,7 +37,7 @@ import Hutian.Editor
   )
 import Hutian.History (History)
 import Hutian.Key (Key (..), classifyChar, csiKey)
-import Hutian.Paths (formatCompletion, splitPathWord)
+import Hutian.Paths (formatCompletion, resolveCompletionPath, splitPathWord)
 import Hutian.Prompt
   ( PromptOutcome (..)
   , PromptState
@@ -50,7 +50,6 @@ import Hutian.Prompt
   )
 import Hutian.Render (PromptKind (..), moveCursorText, prefixFor, promptRenderText, reset)
 import System.Directory (doesDirectoryExist, listDirectory)
-import System.FilePath ((</>))
 import System.IO.Error (isEOFError)
 
 data PromptContext = PromptContext
@@ -157,7 +156,7 @@ completePath :: FilePath -> Prompt -> IO Prompt
 completePath workingDirectory prompt = do
   let (start, word) = completionTarget prompt
       (directoryPart, base) = splitPathWord word
-      directory = if null directoryPart then workingDirectory else workingDirectory </> directoryPart
+      directory = resolveCompletionPath workingDirectory directoryPart
   entries <- listDirectory directory `catch` \(_ :: IOException) -> pure []
   completions <- mapM (completeEntry workingDirectory directoryPart) (filter (base `isPrefixOf`) entries)
   let afterCursor = drop (start + length word) (currentLine prompt)
@@ -167,7 +166,7 @@ completePath workingDirectory prompt = do
 completeEntry :: FilePath -> FilePath -> FilePath -> IO FilePath
 completeEntry workingDirectory directoryPart entry = do
   let candidate = directoryPart ++ entry
-      path = workingDirectory </> candidate
+      path = resolveCompletionPath workingDirectory candidate
   isDirectory <- doesDirectoryExist path
   pure (formatCompletion candidate isDirectory)
 

@@ -21,6 +21,7 @@ import Data.Char
   ( isDigit
   , isSpace
   )
+import Data.Foldable (toList)
 import Data.List
   ( dropWhileEnd
   , intercalate
@@ -28,6 +29,8 @@ import Data.List
   , transpose
   )
 import Data.Maybe (isNothing)
+import Data.Sequence (Seq, (|>))
+import qualified Data.Sequence as Seq
 import qualified Data.Text as Text
 import qualified Hutian.Ansi as Ansi
 import Hutian.Fence
@@ -102,12 +105,13 @@ data TableState
 
 -- | A table is buffered until the first non-row line, because column widths are
 -- only known after the last row. The source lines are kept so a table that
--- cannot fit the terminal can fall back to its original text.
+-- cannot fit the terminal can fall back to its original text. Rows and source
+-- lines are sequences so adding a row stays constant time.
 data TableBuffer = TableBuffer
   { tableHeaderCells :: [String]
   , tableAlignments :: [Alignment]
-  , tableRows :: [[String]]
-  , tableSourceLines :: [String]
+  , tableRows :: Seq [String]
+  , tableSourceLines :: Seq String
   }
 
 -- | Whether output uses the normal palette or a dim base colour, as used by
@@ -713,8 +717,8 @@ startTable headerLine delimiterLine = do
         TableBuffer
           { tableHeaderCells = headerCells
           , tableAlignments = alignments
-          , tableRows = []
-          , tableSourceLines = [headerLine, delimiterLine]
+          , tableRows = Seq.empty
+          , tableSourceLines = Seq.fromList [headerLine, delimiterLine]
           }
     else Nothing
 
@@ -724,9 +728,8 @@ appendTableRow line table = do
   pure
     table
       { tableRows =
-          tableRows table
-            ++ [normalizeRow (length (tableAlignments table)) cells]
-      , tableSourceLines = tableSourceLines table ++ [line]
+          tableRows table |> normalizeRow (length (tableAlignments table)) cells
+      , tableSourceLines = tableSourceLines table |> line
       }
 
 parseTableRow :: String -> Maybe [String]
@@ -820,12 +823,12 @@ renderTable context width table =
     Nothing ->
       map
         (renderOutput base . renderNormal context)
-        (tableSourceLines table)
+        (toList (tableSourceLines table))
     Just widths ->
       let headerChunks = wrapCells widths (tableHeaderCells table)
           bodyChunks =
             [ wrapCells widths (normalizeRow columnCount row)
-            | row <- tableRows table
+            | row <- toList (tableRows table)
             ]
           headerLines =
             renderPhysicalRows
@@ -968,7 +971,7 @@ tableWidths width table
   where
     columnCount = length (tableAlignments table)
     overhead = 4 + 3 * (columnCount - 1)
-    columns = transpose (tableHeaderCells table : tableRows table)
+    columns = transpose (tableHeaderCells table : toList (tableRows table))
     naturalWidths =
       map
         (max minTableColumnWidth . widestColumn)

@@ -9,6 +9,7 @@ module Hutian.Llm.Stream
   , emptyLlmResult
   , StreamEvent (StreamEvent, eventReasoning, eventContent, eventError, eventToolCalls)
   , ToolCallDelta (ToolCallDelta)
+  , ToolCallAccumulator
   , parseStreamLine
   , splitLines
   , extractContent
@@ -16,6 +17,7 @@ module Hutian.Llm.Stream
   , extractError
   , extractToolCalls
   , mergeToolCallDeltas
+  , toolCallsFromAccumulator
   , isStop
   , decode
   , StreamState
@@ -82,9 +84,14 @@ data StreamEvent = StreamEvent
 
 -- | The pure accumulator for one streaming response. It keeps only what the
 -- result needs; rendering state lives in "Hutian.Llm.Presentation".
+--
+-- Content and tool-call arguments arrive one fragment at a time. Both are kept
+-- as reversed chunk lists and joined once when the result is built, so a long
+-- answer or a large tool-call argument costs linear time instead of copying the
+-- accumulated prefix on every fragment.
 data StreamState = StreamState
-  { streamAnswerText :: Text.Text
-  , streamToolCalls :: IntMap.IntMap ToolCall
+  { streamAnswerChunks :: [Text.Text]
+  , streamToolCalls :: IntMap.IntMap ToolCallAccumulator
   , streamSawData :: Bool
   , streamDone :: Bool
   }
@@ -92,19 +99,31 @@ data StreamState = StreamState
 initialStreamState :: StreamState
 initialStreamState =
   StreamState
-    { streamAnswerText = ""
+    { streamAnswerChunks = []
     , streamToolCalls = IntMap.empty
     , streamSawData = False
     , streamDone = False
     }
+
+-- | The answer text accumulated so far. The chunks are joined only when the
+-- text is requested, not once per streamed fragment.
+streamAnswerText :: StreamState -> Text.Text
+streamAnswerText = Text.concat . reverse . streamAnswerChunks
+
+-- | Add one content fragment to the reversed answer chunks.
+appendAnswerChunk :: Maybe Text.Text -> [Text.Text] -> [Text.Text]
+appendAnswerChunk Nothing chunks = chunks
+appendAnswerChunk (Just text) chunks
+  | Text.null text = chunks
+  | otherwise = text : chunks
 
 -- | Apply one parsed event to the accumulator. Presentation is deliberately
 -- separate so the protocol can be tested without a terminal.
 applyStreamEvent :: StreamEvent -> StreamState -> StreamState
 applyStreamEvent event state =
   state
-    { streamAnswerText =
-        streamAnswerText state <> fromMaybe "" (eventContent event)
+    { streamAnswerChunks =
+        appendAnswerChunk (eventContent event) (streamAnswerChunks state)
     , streamToolCalls =
         mergeToolCallDeltas (streamToolCalls state) (eventToolCalls event)
     , streamSawData = True
@@ -115,12 +134,9 @@ resultFromState :: StreamState -> LlmResult
 resultFromState state =
   LlmResult
     { llmResponseText = responseText
-    , llmToolCalls = calls
+    , llmToolCalls = toolCallsFromAccumulator (streamToolCalls state)
     }
   where
-    -- A delta may arrive for an index whose name fragment was lost or never
-    -- sent. Such a call cannot be planned, so it is not handed to the executor.
-    calls = filter (not . null . toolCallName) (IntMap.elems (streamToolCalls state))
     answer = streamAnswerText state
     -- Empty content is not an answer. Returning 'Nothing' here keeps a
     -- reasoning-only, stop-only, or incomplete stream from looking like a
@@ -227,27 +243,60 @@ lookupFunctionString :: Text.Text -> KeyMap.KeyMap Value -> Maybe Text.Text
 lookupFunctionString key fields =
   lookupObject "function" fields >>= lookupTextField key
 
+-- | Fragments of one streamed tool call. Arguments are kept newest first, so
+-- each arriving fragment is a constant-time cons and the final string is built
+-- once by 'toolCallsFromAccumulator'.
+data ToolCallAccumulator = ToolCallAccumulator
+  { accumulatorId :: String
+  , accumulatorName :: String
+  , accumulatorArgumentChunks :: [Text.Text]
+  }
+
+emptyToolCallAccumulator :: ToolCallAccumulator
+emptyToolCallAccumulator = ToolCallAccumulator "" "" []
+
 -- | Merge streamed tool-call fragments by their index. A sparse or
 -- out-of-order index must not create placeholder calls or shift later ones,
 -- so the accumulator is keyed by index and compacted only when the stream is
 -- finished.
-mergeToolCallDeltas :: IntMap.IntMap ToolCall -> [ToolCallDelta] -> IntMap.IntMap ToolCall
+mergeToolCallDeltas
+  :: IntMap.IntMap ToolCallAccumulator
+  -> [ToolCallDelta]
+  -> IntMap.IntMap ToolCallAccumulator
 mergeToolCallDeltas = foldl' mergeOne
   where
     mergeOne accumulated delta =
       IntMap.alter
-        (Just . applyDelta . fromMaybe (ToolCall "" "" ""))
+        (Just . applyDelta . fromMaybe emptyToolCallAccumulator)
         (toolCallDeltaIndex delta)
         accumulated
       where
         applyDelta existing =
           existing
-            { toolCallId = preferText (toolCallId existing) (toolCallDeltaId delta)
-            , toolCallName = preferText (toolCallName existing) (toolCallDeltaName delta)
-            , toolCallArguments =
-                toolCallArguments existing
-                  ++ maybe "" Text.unpack (toolCallDeltaArguments delta)
+            { accumulatorId = preferText (accumulatorId existing) (toolCallDeltaId delta)
+            , accumulatorName = preferText (accumulatorName existing) (toolCallDeltaName delta)
+            , accumulatorArgumentChunks =
+                case toolCallDeltaArguments delta of
+                  Just text | not (Text.null text) ->
+                    text : accumulatorArgumentChunks existing
+                  _ -> accumulatorArgumentChunks existing
             }
+
+-- | Build the final tool calls from their accumulated fragments, keeping index
+-- order. A call whose name fragment was lost or never sent cannot be planned,
+-- so it is dropped.
+toolCallsFromAccumulator :: IntMap.IntMap ToolCallAccumulator -> [ToolCall]
+toolCallsFromAccumulator accumulators =
+  [ ToolCall
+      (accumulatorId accumulator)
+      (accumulatorName accumulator)
+      (arguments accumulator)
+  | accumulator <- IntMap.elems accumulators
+  , not (null (accumulatorName accumulator))
+  ]
+  where
+    arguments accumulator =
+      Text.unpack (Text.concat (reverse (accumulatorArgumentChunks accumulator)))
 
 preferText :: String -> Maybe Text.Text -> String
 preferText current Nothing = current

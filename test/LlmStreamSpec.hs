@@ -19,6 +19,10 @@ tests =
             result = resultFromState state
         llmResponseText result @?= Nothing
         llmToolCalls result @?= []
+    , testCase "content chunks are concatenated in arrival order" $ do
+        let state = applyAll [contentEvent "one ", contentEvent "", contentEvent "two"]
+        streamAnswerText state @?= "one two"
+        resultFromState state @?= LlmResult (Just "one two") []
     , testCase "content is accumulated as the answer" $ do
         let state = applyAll [reasoningEvent "thinking", contentEvent "hello\n"]
         resultFromState state @?= LlmResult (Just "hello\n") []

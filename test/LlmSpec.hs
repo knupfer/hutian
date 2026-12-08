@@ -723,7 +723,7 @@ unitTests =
     , testCase "mergeToolCallDeltas assembles streamed arguments" $ do
         let first = ToolCallDelta 0 (Just "call-1") (Just "shell") (Just "{\"command\":")
             second = ToolCallDelta 0 Nothing Nothing (Just "\"ls\"}")
-        IntMap.elems (mergeToolCallDeltas IntMap.empty [first, second])
+        toolCallsFromAccumulator (mergeToolCallDeltas IntMap.empty [first, second])
           @?= [ToolCall "call-1" "shell" "{\"command\":\"ls\"}"]
     , testCase "parseStreamLine parses SSE and bare JSON lines" $ do
         parseStreamLine "" @?= Nothing

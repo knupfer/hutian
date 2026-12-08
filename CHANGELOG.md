@@ -29,6 +29,14 @@ All notable changes to Hutian are documented here. The format follows
 - Table body rows alternate a very subtle grey background, starting with
   the first body row. The stripe covers all physical lines of a wrapped row and
   survives inline style resets, while the header and separator stay unstriped.
+- Streamed answers and tool-call arguments are assembled in linear time. Long
+  answers or large tool arguments no longer copy the whole accumulated prefix on
+  every fragment.
+
+### Fixed
+
+- Tab completion in term mode now resolves an absolute path against the sandbox
+  filesystem instead of prefixing it with the working directory.
 
 ## [0.12.0.1] - 2026-12-05
 

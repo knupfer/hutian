@@ -25,6 +25,11 @@ tests =
     , testCase "formatCompletion marks directories with a slash" $ do
         formatCompletion "dir" True @?= "dir/"
         formatCompletion "file" False @?= "file"
+    , testCase "resolveCompletionPath keeps absolute paths absolute" $ do
+        resolveCompletionPath "/source" "" @?= "/source"
+        resolveCompletionPath "/source" "dir/" @?= "/source/dir/"
+        resolveCompletionPath "/source" "/usr/" @?= "/usr/"
+        resolveCompletionPath "/source" "/usr/bin/ls" @?= "/usr/bin/ls"
     , testProperty "formatCompletion never shortens a path" prop_formatCompletionLength
     , testProperty "splitPathWord reconstructs the original word" prop_splitPathWord
     , testProperty "splitPathWord returns a slash-terminated directory prefix" prop_splitPathWordDirectory

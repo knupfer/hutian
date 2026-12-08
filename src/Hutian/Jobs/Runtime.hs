@@ -512,8 +512,6 @@ waitForExit runtime target attempts = do
       threadDelay 20000 >> waitForExit runtime target (attempts - 1)
     _ -> pure ()
 
--- | Stop every recorded process group, including the leftovers of a job whose
--- shell already exited. Signalling a group that is already gone is ignored.
 -- | Stop every running job and any process group left behind by an exited
 -- shell. Groups of jobs that finished cleanly are never signalled, so a reused
 -- pid cannot be mistaken for one of them.

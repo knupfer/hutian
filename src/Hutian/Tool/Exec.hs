@@ -274,9 +274,11 @@ runToolCallBatch planner runtime conversation calls = do
     result <- newEmptyTMVarIO
     atomically (writeTQueue jobs (BatchJob call queue result))
     pure (queue, result)
+  -- Never start more workers than there are calls: extra workers would only
+  -- block on the queue until the presenter finishes and the pool is stopped.
   pool <-
     replicateM
-      maxConcurrentBatchCalls
+      (min maxConcurrentBatchCalls (length calls))
       (forkIO (runBatchJobPool planner runtime jobs))
   let stopPool = mapM_ killThread pool
   outcomes <-
