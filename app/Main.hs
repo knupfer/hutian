@@ -15,6 +15,8 @@ import Hutian.Agent
 import Hutian.Console
   ( configureConsole
   , consoleFlush
+  , consoleSupportsColor
+  , consoleWidth
   , consoleWrite
   , consoleWriteErrorLine
   , resetTerminal
@@ -38,6 +40,7 @@ import Hutian.Interrupt
 import Hutian.Jobs (Job, jobFinishedLine)
 import Hutian.Jobs.Runtime (withNotifyingJobRuntime)
 import Hutian.Json (decodeUtf8Lenient)
+import Hutian.Markdown (renderMarkdownComplete)
 import Hutian.Llm
   ( LaunchSettings (..)
   , LlmSettings (..)
@@ -183,7 +186,15 @@ runBatch env promptWords imagePaths = do
               consoleWriteErrorLine problem
               exitWith (ExitFailure 1)
             Right answer -> do
-              consoleWrite (trailingNewline (sanitizeOutput answer))
+              styled <- consoleSupportsColor
+              let plain = sanitizeOutput answer
+              output <-
+                if styled
+                  then do
+                    width <- consoleWidth
+                    pure (renderMarkdownComplete width plain)
+                  else pure plain
+              consoleWrite (trailingNewline output)
               consoleFlush
 
 -- | Read every @--image@ path. The count is bounded so one prompt cannot send

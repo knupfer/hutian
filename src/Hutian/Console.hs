@@ -15,6 +15,7 @@ module Hutian.Console
   , consoleInputReady
   , consoleIsErrorInteractive
   , consoleIsInteractive
+  , consoleSupportsColor
   , consoleWidth
   , consoleWrite
   , consoleWriteBytes
@@ -33,6 +34,7 @@ module Hutian.Console
   , printOutputLabelIn
   , resetTerminal
   , startPromptLine
+  , supportsColor
   , withGrayOutput
   , withRawTerminal
   , withRespondingCursor
@@ -80,6 +82,7 @@ import Hutian.Render
   , trailingNewline
   )
 import System.Console.Terminal.Size (Window (Window), size)
+import System.Environment (lookupEnv)
 import System.IO
   ( BufferMode (LineBuffering)
   , hFlush
@@ -152,6 +155,21 @@ consoleFlushError = hFlush stderr
 
 consoleIsInteractive :: IO Bool
 consoleIsInteractive = hIsTerminalDevice stdout
+
+-- | Whether stdout is a terminal that should receive ANSI styling.
+-- @NO_COLOR@ (non-empty) and @TERM=dumb@ disable it even on a terminal.
+consoleSupportsColor :: IO Bool
+consoleSupportsColor =
+  supportsColor
+    <$> consoleIsInteractive
+    <*> lookupEnv "TERM"
+    <*> lookupEnv "NO_COLOR"
+
+supportsColor :: Bool -> Maybe String -> Maybe String -> Bool
+supportsColor interactive term noColor =
+  interactive
+    && term /= Just "dumb"
+    && not (maybe False (not . null) noColor)
 
 -- | Whether input is already buffered, without blocking. Used to coalesce a
 -- pasted burst into one redraw. End of input reports @False@ so the key reader

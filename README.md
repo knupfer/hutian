@@ -154,9 +154,11 @@ read to EOF when there are none. Batch mode shows no prompt, suppresses
 reasoning, tool calls, and tool output, denies `"ask"` tools because there is no
 approval prompt, and writes only the main agent's final answer to stdout. A
 turn with no final answer exits with an error instead of printing an empty
-answer. Diagnostics stay on stderr. If stdin is a terminal and no prompt is
-given, batch
-mode reports how to supply one instead of reading a blind prompt.
+answer. On a terminal the final answer is rendered with the same Markdown and
+syntax styling as the interactive shell; when stdout is redirected or piped it
+stays plain text. `NO_COLOR` and `TERM=dumb` disable styling. Diagnostics stay
+on stderr. If stdin is a terminal and no prompt is given, batch mode reports
+how to supply one instead of reading a blind prompt.
 
 ```console
 $ nix run github:knupfer/hutian#hutian -- "Summarize this repository"

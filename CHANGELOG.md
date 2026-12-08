@@ -20,6 +20,9 @@ All notable changes to Hutian are documented here. The format follows
 
 ### Changed
 
+- Batch mode now renders the final answer with the interactive Markdown and
+  syntax styling when stdout is a terminal. Redirected or piped output stays
+  plain text; `NO_COLOR` and `TERM=dumb` also disable styling.
 - Markdown table cells now wrap at spaces and discard the space used for the
   break, so a wrapped row never begins with that space. A word longer than its
   column is kept whole instead of being split mid-word.

@@ -9,6 +9,7 @@ import Hutian.Console
   , consoleWriteSubagentPrompt
   , consoleWriteToolDefinitions
   , printOutputLabelIn
+  , supportsColor
   , withGrayOutput
   )
 import Hutian.Context (TurnContext (MainContext))
@@ -35,7 +36,13 @@ tests :: TestTree
 tests =
   testGroup
     "console"
-    [ testCase "approval accepts only y and n" $ do
+    [ testCase "color is enabled only for a terminal unless disabled" $ do
+        supportsColor False Nothing Nothing @?= False
+        supportsColor True (Just "xterm-256color") Nothing @?= True
+        supportsColor True (Just "dumb") Nothing @?= False
+        supportsColor True (Just "xterm") (Just "1") @?= False
+        supportsColor True (Just "xterm") (Just "") @?= True
+    , testCase "approval accepts only y and n" $ do
         approvalForKey 'y' @?= Just ToolApproved
         approvalForKey 'Y' @?= Just ToolApproved
         approvalForKey 'n' @?= Just ToolDenied

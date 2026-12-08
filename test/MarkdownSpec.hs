@@ -29,6 +29,11 @@ unitTests =
         let rendered = renderAll "# Heading\n"
         assertBool "expected ANSI heading style" ("\ESC[1;38;2;137;180;250m" `isInfixOf` rendered)
         stripAnsi rendered @?= "# Heading\n"
+    , testCase "complete rendering flushes the final block" $ do
+        let source = "```haskell\nmain = putStrLn \"hi\"\n```\n"
+            rendered = renderMarkdownComplete 80 source
+        assertBool "expected ANSI styling" ("\ESC[" `isInfixOf` rendered)
+        stripAnsi rendered @?= source
     , testCase "inline emphasis and code are highlighted" $ do
         let source = "Use **bold**, *italic*, and `code`.\n"
             rendered = renderAll source

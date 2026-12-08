@@ -9,6 +9,7 @@ module Hutian.Markdown
   , initialMarkdownState
   , initialMarkdownStateWithWidth
   , renderMarkdown
+  , renderMarkdownComplete
   , renderMarkdownWith
   , renderMarkdownRows
   , renderMarkdownRowsWrapped
@@ -123,6 +124,16 @@ data MarkdownFlavor
 -- 'finishMarkdown'.
 renderMarkdown :: MarkdownState -> Text.Text -> (MarkdownState, String)
 renderMarkdown = renderMarkdownWith NormalMarkdown
+
+-- | Render a complete Markdown document in one pass. The caller supplies the
+-- terminal width and writes the result once; no streaming state is returned.
+renderMarkdownComplete :: Int -> String -> String
+renderMarkdownComplete width source =
+  let (state, rendered) =
+        renderMarkdown
+          (initialMarkdownStateWithWidth width)
+          (Text.pack source)
+   in rendered ++ finishMarkdown state
 
 renderMarkdownWith :: MarkdownFlavor -> MarkdownState -> Text.Text -> (MarkdownState, String)
 renderMarkdownWith flavor state chunk =
