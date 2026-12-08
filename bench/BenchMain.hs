@@ -19,6 +19,7 @@ import qualified Data.IntMap.Strict as IntMap
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Text as Text
+import Hutian.Conversation (ToolCall (..))
 import Hutian.Context (TurnContext (MainContext))
 import Hutian.Editor
   ( InputMode (..)
@@ -51,7 +52,12 @@ import Hutian.Llm
   , SystemPrompt (..)
   , runLlmWithTools
   )
-import Hutian.Llm.Stream (ToolCallDelta (..), mergeToolCallDeltas, parseStreamLine)
+import Hutian.Llm.Stream
+  ( ToolCallDelta (..)
+  , mergeToolCallDeltas
+  , parseStreamLine
+  , toolCallsFromAccumulator
+  )
 import Hutian.Markdown
   ( MarkdownFlavor (..)
   , initialMarkdownState
@@ -67,8 +73,7 @@ import Hutian.Prompt
   )
 import Hutian.Render (grayOutputBytes, trailingNewlineBytes)
 import Hutian.Shell
-  ( CapturedOutput (..)
-  , capturedOutputText
+  ( capturedOutputText
   , capturedStderr
   , capturedStdout
   , executableCommands
@@ -158,8 +163,13 @@ streamBenchmarks =
     "stream"
     [ bench "parse SSE lines" $
         nf (length . mapMaybe parseStreamLine) streamLines
-    , bench "merge tool-call deltas" $
-        nf (IntMap.size . mergeToolCallDeltas IntMap.empty) toolDeltas
+    , bench "assemble tool-call deltas" $
+        nf
+          ( map toolCallSummary
+              . toolCallsFromAccumulator
+              . mergeToolCallDeltas IntMap.empty
+          )
+          toolDeltas
     ]
 
 editorBenchmarks :: Benchmark
@@ -492,6 +502,12 @@ streamLines =
        , "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"function\":{\"name\":\"shell\",\"arguments\":\"{}\"}}]}}]}"
        , "data: [DONE]"
        ]
+
+-- | Force every field of an assembled call; 'ToolCall' has no 'NFData'
+-- instance, and measuring 'show' would add unrelated formatting work.
+toolCallSummary :: ToolCall -> (String, String, Int)
+toolCallSummary call =
+  (toolCallId call, toolCallName call, length (toolCallArguments call))
 
 toolDeltas :: [ToolCallDelta]
 toolDeltas =

@@ -18,6 +18,10 @@ import Data.Char
 -- one otherwise.
 charDisplayWidth :: Char -> Int
 charDisplayWidth character
+  -- ASCII is the common case in prompts, tables, and captured output. Check it
+  -- before the Unicode category and range scans; control characters were
+  -- already one cell wide there, so the result is unchanged.
+  | character < '\x80' = 1
   | isZeroWidthCharacter character = 0
   | isWideCharacter character = 2
   | otherwise = 1

@@ -32,6 +32,9 @@ All notable changes to Hutian are documented here. The format follows
 - Streamed answers and tool-call arguments are assembled in linear time. Long
   answers or large tool arguments no longer copy the whole accumulated prefix on
   every fragment.
+- Display-width checks take an ASCII fast path instead of scanning the Unicode
+  tables for every character, speeding up prompt layout, table alignment, and
+  wrapped Markdown.
 
 ### Fixed
 
