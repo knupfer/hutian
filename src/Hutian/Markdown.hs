@@ -1290,7 +1290,7 @@ normalColours =
     , coloursMarker = Ansi.bold <> Ansi.foreground (Ansi.rgb 250 179 135)
     , coloursLink = Ansi.underline <> Ansi.foreground (Ansi.rgb 148 226 213)
     , coloursHeading = headingColour
-    , coloursTableStripe = Ansi.background (Ansi.rgb 28 30 41)
+    , coloursTableStripe = Ansi.background (Ansi.rgb 27 27 27)
     , coloursScale = 1
     }
 

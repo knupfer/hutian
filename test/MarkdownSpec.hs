@@ -411,7 +411,7 @@ unitTests =
                 ++ "| four  | 4   |"
             rendered = renderAll source
             outputLines = lines rendered
-            stripeStyle = "\ESC[48;2;28;30;41m"
+            stripeStyle = "\ESC[48;2;27;27;27m"
         case outputLines of
           headerLine : separatorLine : bodyLines -> do
             map (stripeStyle `isInfixOf`) bodyLines @?= [True, False, True, False]
@@ -430,12 +430,12 @@ unitTests =
                 ++ "| one | alpha beta gamma |\n"
                 ++ "| two | alpha beta gamma |\n"
             outputLines = lines (renderAllWidth 20 source)
-            stripeStyle = "\ESC[48;2;28;30;41m"
+            stripeStyle = "\ESC[48;2;27;27;27m"
         map (stripeStyle `isInfixOf`) (drop 2 outputLines) @?= [True, True, False, False]
     , testCase "inline resets keep a striped row's background" $ do
         let source = "| A | B |\n| --- | --- |\n| one | $x$ |\n| two | $y$ |"
             outputLines = lines (renderAll source)
-            stripeStyle = "\ESC[48;2;28;30;41m"
+            stripeStyle = "\ESC[48;2;27;27;27m"
             resetStyle = "\ESC[0m"
         case drop 2 outputLines of
           stripedLine : _ ->
