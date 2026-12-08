@@ -143,6 +143,7 @@
       toolOptionNames = [
         "shell"
         "webfetch"
+        "image"
         "subagent"
         "mcp"
       ];
@@ -185,6 +186,7 @@
           {
             shell = toolPolicy "${path}.shell" present.shell;
             webfetch = toolPolicy "${path}.webfetch" present.webfetch;
+            image = toolPolicy "${path}.image" present.image;
             subagent = checkedSubagents "${path}.subagent" present.subagent;
             mcp = checkedMcp "${path}.mcp" present.mcp;
           };
@@ -361,6 +363,7 @@
           tools = {
             shell = "ask";
             webfetch = "deny";
+            image = "deny";
             subagent = { };
             mcp = { };
           };
@@ -640,6 +643,7 @@
               "ca-bundle.crt"
               "hutian-llm-relay"
               "--no-auth"
+              "--image"
               "--llama-socket"
               "/run/hutian/llm.sock"
               "/run/hutian-config/model"
@@ -758,6 +762,17 @@
               allowedToolPolicyLauncher
             )
             (contains "hutian-llm-relay" deniedToolPolicyLauncher)
+          ];
+
+          image-option = check "image-option" [
+            (contains "--image" probeLauncher)
+            ''
+              if ${probeLauncher} --image >/dev/null 2>image.err; then
+                echo "hutian: a missing --image value must be rejected" >&2
+                exit 1
+              fi
+              ${gnugrep}/bin/grep -F -- "missing value for --image" image.err
+            ''
           ];
 
           shell-timeout = check "shell-timeout" [

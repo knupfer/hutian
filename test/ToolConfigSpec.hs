@@ -353,6 +353,7 @@ toolsObject shell webfetch subagent mcp =
   object
     [ "shell" .= shell
     , "webfetch" .= webfetch
+    , "image" .= String "deny"
     , "subagent" .= subagent
     , "mcp" .= mcp
     ]

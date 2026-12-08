@@ -37,6 +37,14 @@ $ nix run github:knupfer/hutian#hutian -- "Find the failing test"
 $ echo "Find the failing test" | nix run github:knupfer/hutian#hutian > answer.txt
 ```
 
+Attach images to a batch prompt with one or more leading `--image PATH`
+arguments. The paths are resolved inside the sandbox, so they must name files
+under the project directory:
+
+```console
+$ nix run github:knupfer/hutian#hutian -- --image shot.png "What is wrong here?"
+```
+
 With `sandbox.writable = true`, writes under `/source` appear in the host working
 directory. `/tmp` is private to the sandbox and the sandbox root is read-only.
 
@@ -81,12 +89,18 @@ building.
 
 ## Tools
 
-`agent.tools` has four groups:
+`agent.tools` has five groups. The flake requires all five keys, including
+`image`:
 
 - `shell`: `shell`, `shell_background`, `jobs`, `job_output`, and `job_kill`. In
   `"ask"` mode, listing jobs and reading logs are free; starting and stopping
   jobs need approval.
 - `webfetch`: fetches an http or https URL from inside the sandbox.
+- `image`: the `view_image` tool, which reads a PNG, JPEG, GIF, or WebP file
+  from the sandbox and attaches it to the model context. `"ask"` asks before
+  each read. Images require an OpenAI-compatible `/v1/chat/completions`
+  endpoint and a vision-capable model; the native `/completion` endpoint cannot
+  carry them.
 - `subagent`: names mapped to subagents, each with a `model`, a `description`, a
   `systemPrompt`, and its own `tools`. Each is advertised as its own tool named
   after its configured name with only a `prompt` argument; its description is
@@ -103,6 +117,18 @@ building.
   Servers are discovered concurrently, and a subagent or handler discovers its
   own servers once per session. Calls to the same server share its session and
   run concurrently; an expired session is refreshed once for all of them.
+
+Images attach to a model turn in four ways: the batch `--image PATH` option
+(repeatable), the model's `view_image` tool, image content returned by an MCP
+server, and an image response from `webfetch`. Files must be visible inside the
+sandbox. Hutian accepts PNG, JPEG, GIF, and WebP, caps each image at 8 MiB, and
+caps a batch prompt and each tool result at eight images. Attachments are sent as
+OpenAI-compatible `image_url` content parts, so the endpoint must be
+`/v1/chat/completions` and the model must have vision support. Transcripts and
+tool text name each attachment; base64 payloads never reach the terminal or the
+Markdown transcript. A `view_image` call with an `"ask"` policy asks for
+approval before the file is read. The interactive prompt has no attachment
+command; use the model's `view_image` tool or a batch prompt.
 
 When the model requests several tool calls in one assistant message, Hutian
 runs them concurrently but presents their output in request order, so the
@@ -260,7 +286,7 @@ map.
 | `agent.model` | Model name sent to the endpoint. |
 | `agent.shellTimeoutSeconds` | Limit for one foreground `shell` command, in seconds (at most 86400). |
 | `agent.systemPrompt` | System message for every request. |
-| `agent.tools` | `shell`, `webfetch`, `subagent`, and `mcp` policies. |
+| `agent.tools` | `shell`, `webfetch`, `image`, `subagent`, and `mcp` policies. |
 
 A minimal configuration:
 
@@ -288,6 +314,7 @@ A minimal configuration:
     tools = {
       shell = "ask";
       webfetch = "deny";
+      image = "deny";
       subagent = { };
       mcp = { };
     };
@@ -306,8 +333,8 @@ inside gVisor's host network mode.
 
 `agent.tools.shell = "deny"` removes the shell tools from requests and refuses
 calls; term mode still works. `"ask"` requires approval per command (job listing
-and log reads are free), and `"allow"` runs automatically. `webfetch` uses the
-same values.
+and log reads are free), and `"allow"` runs automatically. `webfetch` and
+`image` use the same values.
 
 Subagents and MCP servers are configured under `agent.tools`:
 
@@ -315,12 +342,13 @@ Subagents and MCP servers are configured under `agent.tools`:
 tools = {
   shell = "ask";
   webfetch = "deny";
+  image = "deny";
   subagent = {
     summarize = {
       model = "cheap-summary-model";
       description = "Fetch and summarize web pages when needed.";
       systemPrompt = "Fetch pages and summarize them concisely.";
-      tools = { shell = "deny"; webfetch = "allow"; subagent = { }; mcp = { }; };
+      tools = { shell = "deny"; webfetch = "allow"; image = "deny"; subagent = { }; mcp = { }; };
     };
   };
   mcp = {
@@ -353,7 +381,7 @@ tools.mcp.szmcp = {
     model = "tiny";
     description = "Summarize the article; preserve paths and citations.";
     systemPrompt = "Summarize tool output tersely; preserve facts and citations.";
-    tools = { shell = "deny"; webfetch = "deny"; subagent = { }; mcp = { }; };
+    tools = { shell = "deny"; webfetch = "deny"; image = "deny"; subagent = { }; mcp = { }; };
   };
 };
 ```

@@ -14,8 +14,10 @@ module Hutian.Cli
   , optionValue
   , parseOptions
   , parseOptionsWithPositionals
+  , parseOptionsWithPositionalsRepeatable
   , hasOption
   , optionValueFor
+  , optionValuesFor
   , flagPresent
   , missingOptions
   , appendUsage
@@ -87,14 +89,25 @@ parseOptionsWithPositionals
   :: [(String, OptionKind)]
   -> [String]
   -> Either String ([Option], [String])
-parseOptionsWithPositionals spec = go [] []
+parseOptionsWithPositionals = parseOptionsWithPositionalsRepeatable []
+
+-- | Like 'parseOptionsWithPositionals', but the named options may appear more
+-- than once. Their values stay in the order the user supplied them. Every other
+-- repeated option remains an error so configuration cannot silently depend on
+-- argument order.
+parseOptionsWithPositionalsRepeatable
+  :: [String]
+  -> [(String, OptionKind)]
+  -> [String]
+  -> Either String ([Option], [String])
+parseOptionsWithPositionalsRepeatable repeatable spec = go [] []
   where
     go parsed positionals [] = Right (reverse parsed, reverse positionals)
     go parsed positionals ("--" : rest) =
       Right (reverse parsed, reverse positionals ++ rest)
     go parsed positionals (argument : rest)
       | Just kind <- lookup argument spec =
-          if any ((== argument) . optionName) parsed
+          if any ((== argument) . optionName) parsed && argument `notElem` repeatable
             then Left ("duplicate argument: " ++ argument)
             else case kind of
               OptionFlag -> go (Option argument Nothing : parsed) positionals rest
@@ -116,6 +129,11 @@ hasOption name = isJust . find ((== name) . optionName)
 optionValueFor :: String -> [Option] -> Maybe String
 optionValueFor name options =
   optionValue =<< find ((== name) . optionName) options
+
+-- | Every value of a repeatable option, in command-line order.
+optionValuesFor :: String -> [Option] -> [String]
+optionValuesFor name options =
+  [value | Option optionName' (Just value) <- options, optionName' == name]
 
 -- | Whether a bare flag was present.
 flagPresent :: String -> [Option] -> Bool

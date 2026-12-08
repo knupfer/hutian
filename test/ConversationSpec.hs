@@ -155,6 +155,7 @@ entryTexts :: ConversationEntry -> [String]
 entryTexts entry =
   case entry of
     UserEntry text -> [text]
+    UserImagesEntry text _ -> [text]
     AssistantEntry text -> [text]
     TerminalEntry command -> [command]
     AssistantToolCallEntry text calls -> text : map toolCallName calls

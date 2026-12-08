@@ -32,7 +32,8 @@ import Hutian.Cli
   , optionSpecPairs
   , optionSpecText
   , optionValueFor
-  , parseOptionsWithPositionals
+  , optionValuesFor
+  , parseOptionsWithPositionalsRepeatable
   , requiredOption
   , usageLine
   )
@@ -77,6 +78,8 @@ data LaunchSettings = LaunchSettings
     launchMaxToolResultBytes :: Int
   , -- | The limit for one foreground shell command, in seconds.
     launchShellTimeoutSeconds :: Int
+  , -- | Image files to attach to the batch prompt, in command-line order.
+    launchImagePaths :: [FilePath]
   }
   deriving stock (Eq, Show)
 
@@ -137,7 +140,7 @@ parseLlmLaunchWithFiles
   -> Either String (LaunchSettings, [String])
 parseLlmLaunchWithFiles loaded arguments = do
   (options, positionals) <-
-    appendUsage llmUsage (parseOptionsWithPositionals llmOptionSpec arguments)
+    appendUsage llmUsage (parseOptionsWithPositionalsRepeatable repeatableOptions llmOptionSpec arguments)
   let missingOption inline file =
         [inline | not (hasOption inline options || hasOption file options)]
       missing =
@@ -173,12 +176,15 @@ parseLlmLaunchWithFiles loaded arguments = do
         transcript <- parseTranscriptOption options
         maxToolResultBytes <- parseMaxToolResultBytes options
         shellTimeoutSeconds <- parseShellTimeoutSeconds options
+        let imagePaths = optionValuesFor "--image" options
+        validateImageEndpoint settings imagePaths
         pure
           ( LaunchSettings
               settings
               transcript
               maxToolResultBytes
               shellTimeoutSeconds
+              imagePaths
           )
       _ -> Left (missingOptionsMessage llmUsage missing)
   pure (launch, positionals)
@@ -254,8 +260,10 @@ parseLlmLaunchWithFiles loaded arguments = do
           config <- decodeFile "--tools-file" path contents
           shell <- policyOption "--model-shell" (toolShell config) options
           webfetch <- policyOption "--model-webfetch" (toolWebfetch config) options
+          image <- policyOption "--model-image" (toolImage config) options
           ensurePolicyMatches "--model-shell" (toolShell config) shell
           ensurePolicyMatches "--model-webfetch" (toolWebfetch config) webfetch
+          ensurePolicyMatches "--model-image" (toolImage config) image
           case optionValueFor "--subagent-file" options of
             Just _ ->
               Left
@@ -266,11 +274,13 @@ parseLlmLaunchWithFiles loaded arguments = do
         Nothing -> do
           shell <- policyOption "--model-shell" ToolDeny options
           webfetch <- policyOption "--model-webfetch" ToolDeny options
+          image <- policyOption "--model-image" ToolDeny options
           subagent <- subagentsOption options
           pure
             defaultToolConfig
               { toolShell = shell
               , toolWebfetch = webfetch
+              , toolImage = image
               , toolSubagent = subagent
               }
 
@@ -334,7 +344,9 @@ invalidFile flag path message =
 llmFilePaths :: [String] -> Either String [FilePath]
 llmFilePaths arguments = do
   (options, _) <-
-    appendUsage llmUsage (parseOptionsWithPositionals llmOptionSpec arguments)
+    appendUsage
+      llmUsage
+      (parseOptionsWithPositionalsRepeatable repeatableOptions llmOptionSpec arguments)
   pure . nub $
     catMaybes
       [ optionValueFor "--model-file" options
@@ -345,6 +357,10 @@ llmFilePaths arguments = do
 
 llmOptionSpec :: [(String, OptionKind)]
 llmOptionSpec = optionSpecPairs llmOptions
+
+-- | The only option that may be supplied more than once.
+repeatableOptions :: [String]
+repeatableOptions = ["--image"]
 
 llmOptions :: [OptionSpec]
 llmOptions =
@@ -358,8 +374,10 @@ llmOptions =
   , toolsFileOption
   , modelShellOption
   , modelWebfetchOption
+  , modelImageOption
   , subagentOption
   , transcriptOption
+  , imageOption
   , maxToolResultOption
   , shellTimeoutOption
   ]
@@ -376,11 +394,13 @@ systemPromptFileOption = OptionSpec "--system-prompt-file" OptionValue "PATH" Fa
 socketOption = OptionSpec "--llama-socket" OptionValue "PATH" True
 toolsFileOption = OptionSpec "--tools-file" OptionValue "PATH" True
 
-modelShellOption, modelWebfetchOption, subagentOption, transcriptOption, maxToolResultOption, shellTimeoutOption :: OptionSpec
+modelShellOption, modelWebfetchOption, modelImageOption, subagentOption, transcriptOption, imageOption, maxToolResultOption, shellTimeoutOption :: OptionSpec
 modelShellOption = OptionSpec "--model-shell" OptionValue "deny|ask|allow" True
 modelWebfetchOption = OptionSpec "--model-webfetch" OptionValue "deny|ask|allow" True
+modelImageOption = OptionSpec "--model-image" OptionValue "deny|ask|allow" True
 subagentOption = OptionSpec "--subagent-file" OptionValue "PATH" True
 transcriptOption = OptionSpec "--transcript" OptionValue "PATH" True
+imageOption = OptionSpec "--image" OptionValue "PATH" True
 maxToolResultOption = OptionSpec "--max-tool-result-bytes" OptionValue "BYTES" True
 shellTimeoutOption = OptionSpec "--shell-timeout-seconds" OptionValue "SECONDS" True
 
@@ -398,6 +418,20 @@ validateNonEmpty :: String -> String -> Either String ()
 validateNonEmpty name value
   | null value = Left ("empty value for " ++ name ++ "\n" ++ llmUsage)
   | otherwise = Right ()
+
+-- | The native completion endpoint flattens messages to one string and cannot
+-- carry image parts. Reject the combination before a turn can start.
+validateImageEndpoint :: LlmSettings -> [FilePath] -> Either String ()
+validateImageEndpoint settings images =
+  case apiFor (settingUrl settings) of
+    ChatApi -> Right ()
+    CompletionApi
+      | null images -> Right ()
+      | otherwise ->
+          Left
+            ( "--image requires an OpenAI-compatible /v1/chat/completions endpoint\n"
+                ++ llmUsage
+            )
 
 -- | A URL must use http or https, name a host, and, if it has a path, start
 -- that path with a slash. Validation happens before any request is attempted.

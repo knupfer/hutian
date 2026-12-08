@@ -4,6 +4,8 @@ module McpProtocolSpec (tests) where
 
 import Data.Aeson (object, (.=))
 import qualified Data.ByteString.Char8 as BS8
+import Data.List (isInfixOf)
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Mcp.Protocol
 import Hutian.Tool.Catalog (McpTool (..))
 import Hutian.Tool.Schema (functionToolValue)
@@ -100,18 +102,36 @@ tests =
     , testCase "text and error content become typed tool outcomes" $ do
         mcpToolOutcome
           (object ["content" .= [object ["type" .= ("text" :: String), "text" .= ("hello" :: String)]]])
-          @?= Right (McpToolSucceeded "hello")
+          @?= Right (McpToolSucceeded "hello" [])
         mcpToolOutcome
           ( object
               [ "isError" .= True
               , "content" .= [object ["type" .= ("text" :: String), "text" .= ("nope" :: String)]]
               ]
           )
-          @?= Right (McpToolFailed "MCP tool error: nope")
+          @?= Right (McpToolFailed "MCP tool error: nope" [])
+    , testCase "image content is decoded into an attachment" $
+        case
+            mcpToolOutcome
+              ( object
+                  [ "content"
+                      .= [ object
+                            [ "type" .= ("image" :: String)
+                            , "data" .= ("iVBORw0KGgo=" :: String)
+                            , "mimeType" .= ("image/png" :: String)
+                            ]
+                         ]
+                  ]
+              )
+          of
+            Right (McpToolSucceeded text [image]) -> do
+              assertBool "expected an attachment marker" ("[image attached" `isInfixOf` text)
+              imageAttachmentMime image @?= "image/png"
+            other -> assertFailure ("unexpected outcome: " ++ show other)
     , testCase "structured content is returned as JSON text" $
         mcpToolOutcome
           (object ["structuredContent" .= object ["answer" .= (42 :: Int)]])
-          @?= Right (McpToolSucceeded "{\"answer\":42}")
+          @?= Right (McpToolSucceeded "{\"answer\":42}" [])
     , testCase "typed errors format consistently" $ do
         mcpErrorText (McpHttpError 502 "bad gateway")
           @?= "HTTP 502: bad gateway"

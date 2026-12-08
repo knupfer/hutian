@@ -31,23 +31,26 @@ import Hutian.Context
   )
 import Hutian.Conversation
   ( Conversation
-  , appendResult
+  , appendResultWithImages
   , appendTerminal
   , emptyConversation
   )
 import Hutian.Editor (InputMode (..))
 import Hutian.Highlight (sanitizeOutputBytes)
 import Hutian.Http.Client (HttpClient)
+import Hutian.Image (ImageAttachment)
 import Hutian.Interrupt (InterruptFlag)
 import Hutian.Jobs.Runtime (JobRuntime)
 import Hutian.Llm
-  ( LlmOutput (..)
+  ( Api (..)
+  , LlmOutput (..)
   , LlmResult (..)
   , LlmSettings (..)
   , ModelName (..)
   , SystemPrompt (..)
+  , apiFor
   , runLlmContinuation
-  , runLlmWithTools
+  , runLlmWithToolsWithImages
   , systemPromptFor
   )
 import Hutian.Llm.Loop (LlmLoop (..), runToolLoopWithResult)
@@ -166,14 +169,16 @@ runLlmInput env conversation prompt =
         runtime
         conversation
         prompt
+        []
 
 -- | Run one non-interactive turn and return only the main agent's final answer.
 -- The runtime suppresses reasoning, tool calls, and tool output, while errors
 -- still reach stderr.
-runBatchInput :: RuntimeEnv -> String -> IO (Either String String)
-runBatchInput env prompt = do
+runBatchInput :: RuntimeEnv -> String -> [ImageAttachment] -> IO (Either String String)
+runBatchInput env prompt images = do
   unless (all isSpace prompt) $
     recordEvent env (TranscriptInput LlmInput prompt)
+  mapM_ (recordEvent env . TranscriptImage MainContext) images
   let runtime = toolRuntime env MainContext
   (conversation, result) <-
     runModelTurn
@@ -182,6 +187,7 @@ runBatchInput env prompt = do
       runtime
       emptyConversation
       prompt
+      images
   recordEvent env (TranscriptConversationSnapshot conversation)
   pure (finalAnswer "hutian: the model returned no answer" result)
 
@@ -203,8 +209,9 @@ runModelTurn
   -> ToolRuntime
   -> Conversation
   -> String
+  -> [ImageAttachment]
   -> IO (Conversation, LlmResult)
-runModelTurn interrupt settings runtime conversation prompt = do
+runModelTurn interrupt settings runtime conversation prompt images = do
   output <- llmOutputFor runtime
   let recordTranscript = toolRuntimeRecord runtime
       context = toolRuntimeContext runtime
@@ -223,12 +230,18 @@ runModelTurn interrupt settings runtime conversation prompt = do
               pure next
           }
   result <-
-    runLlmWithTools output interrupt settings conversation prompt
+    runLlmWithToolsWithImages output interrupt settings conversation prompt images
   recordAssistant result
   runToolLoopWithResult
     loop
     interrupt
-    (appendResult (Just prompt) (llmResponseText result) (llmToolCalls result) conversation)
+    ( appendResultWithImages
+        (Just prompt)
+        images
+        (llmResponseText result)
+        (llmToolCalls result)
+        conversation
+    )
     result
 
 -- | The runtime for one model turn. Subagents reuse the same API, settings,
@@ -248,6 +261,10 @@ toolRuntime env context =
     , toolRuntimeOutput = envOutput env
     , toolRuntimeMcpSessions = envMcpSessions env
     , toolRuntimeHttp = envHttp env
+    , toolRuntimeImageSupport =
+        case apiFor (settingUrl (envSettings env)) of
+          ChatApi -> True
+          CompletionApi -> False
     , toolRuntimeRecord = envRecord env
     , toolRuntimeSubagent = runSubagent env context
     , toolRuntimeHandler = runResultHandler env context
@@ -365,6 +382,7 @@ runAgent env output record parent presentation agentName agent prompt = do
       runtime
       emptyConversation
       prompt
+      []
   pure (finalAnswer (toolError "the subagent returned no answer") finalResult)
 
 -- | The output sink for one runtime, so the initial request and every

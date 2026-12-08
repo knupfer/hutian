@@ -6,21 +6,24 @@
 -- mix values from different configurations.
 module Hutian.Llm.Request
   ( requestBodyFor
+  , requestBodyForWithImages
   , continuationBodyFor
   , systemPromptFor
   ) where
 
 import Data.Aeson (object, (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Text as Text
 import Hutian.Conversation
   ( ChatMessage (..)
   , Conversation
   , ToolCall (..)
   , completionContinuationPrompt
-  , completionPrompt
+  , completionPromptWithImages
   , continuationMessages
-  , requestMessages
+  , requestMessagesWithImages
   )
+import Hutian.Image (ImageAttachment, imageDataUri)
 import Hutian.Llm.Settings
   ( Api (..)
   , LlmSettings (..)
@@ -33,11 +36,18 @@ import Hutian.Tool.Catalog (ToolCatalog)
 
 requestBodyFor :: LlmSettings -> Conversation -> String -> Aeson.Value
 requestBodyFor settings conversation prompt =
+  requestBodyForWithImages settings conversation prompt []
+
+-- | Build the initial request with image attachments. The chat endpoint sends
+-- OpenAI-compatible content parts; the completion endpoint can only name the
+-- images in its flattened prompt.
+requestBodyForWithImages :: LlmSettings -> Conversation -> String -> [ImageAttachment] -> Aeson.Value
+requestBodyForWithImages settings conversation prompt images =
   bodyFor settings messages completionText
   where
     system = systemPromptFor settings
-    messages = requestMessages system conversation prompt
-    completionText = completionPrompt system conversation prompt
+    messages = requestMessagesWithImages system conversation prompt images
+    completionText = completionPromptWithImages system conversation prompt images
 
 -- | Build a follow-up request after tool results, without a new user message.
 continuationBodyFor :: LlmSettings -> Conversation -> Aeson.Value
@@ -117,6 +127,8 @@ messageValue message =
     case message of
       SystemMessage text -> roleMessage "system" text
       UserMessage text -> roleMessage "user" text
+      UserImagesMessage text images ->
+        roleMessage "user" (userContentValue text images)
       AssistantMessage text -> roleMessage "assistant" text
       AssistantToolCallMessage text calls ->
         roleMessage "assistant" text
@@ -127,10 +139,28 @@ messageValue message =
         roleMessage "tool" output
           ++ ["tool_call_id" .= callId]
   where
-    roleMessage role text =
+    roleMessage role content =
       [ "role" .= (role :: String)
-      , "content" .= text
+      , "content" .= content
       ]
+
+-- | A user message with images uses the content-part array. Keeping text-only
+-- messages as a plain string maximizes compatibility with older servers.
+userContentValue :: String -> [ImageAttachment] -> Aeson.Value
+userContentValue text images =
+  Aeson.toJSON (textParts ++ map imagePart images)
+  where
+    textParts
+      | null text = []
+      | otherwise = [object ["type" .= ("text" :: String), "text" .= text]]
+    imagePart image =
+      object
+        [ "type" .= ("image_url" :: String)
+        , "image_url" .=
+            object
+              [ "url" .= Text.pack (imageDataUri image)
+              ]
+        ]
 
 toolCallValue :: ToolCall -> Aeson.Value
 toolCallValue call =

@@ -5,6 +5,19 @@ All notable changes to Hutian are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Image input for vision-capable chat models. Batch runs accept repeatable
+  `--image PATH` arguments, and the model can call `view_image` (controlled by
+  `agent.tools.image`) to attach a local PNG, JPEG, GIF, or WebP file. Image
+  content blocks returned by MCP servers and image responses from `webfetch`
+  are attached the same way. Each image is capped at 8 MiB, a batch prompt at
+  eight images, and each tool result at eight images. The flake now requires
+  `agent.tools.image`; existing configurations must add it (use `"deny"` to
+  disable the tool). Attachments use OpenAI-compatible `image_url`
+  content parts, require the `/v1/chat/completions` endpoint, and are named
+  rather than embedded in terminal output and transcripts.
+
 ### Changed
 
 - Markdown table cells now wrap at spaces and discard the space used for the

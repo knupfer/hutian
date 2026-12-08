@@ -28,6 +28,8 @@ import Data.Aeson
   , object
   , withObject
   , (.:)
+  , (.:?)
+  , (.!=)
   , (.=)
   )
 import Data.Aeson.Types (Parser)
@@ -100,6 +102,8 @@ newtype McpServers = McpServers
 data ToolConfig = ToolConfig
   { toolShell :: ToolPolicy
   , toolWebfetch :: ToolPolicy
+  , -- | The model's @view_image@ tool.
+    toolImage :: ToolPolicy
   , toolSubagent :: [SubagentConfig]
   , toolMcp :: [McpServerConfig]
   }
@@ -112,6 +116,7 @@ defaultToolConfig =
   ToolConfig
     { toolShell = ToolDeny
     , toolWebfetch = ToolDeny
+    , toolImage = ToolDeny
     , toolSubagent = []
     , toolMcp = []
     }
@@ -121,21 +126,26 @@ instance ToJSON ToolConfig where
     object
       [ "shell" .= toolShell config
       , "webfetch" .= toolWebfetch config
+      , "image" .= toolImage config
       , "subagent" .= SubagentConfigs (toolSubagent config)
       , "mcp" .= McpServers (toolMcp config)
       ]
 
 instance FromJSON ToolConfig where
   parseJSON = withObject "tools" $ \values -> do
-    requireKnownKeys "tools" ["shell", "webfetch", "subagent", "mcp"] values
+    requireKnownKeys "tools" ["shell", "webfetch", "image", "subagent", "mcp"] values
     shell <- values .: "shell"
     webfetch <- values .: "webfetch"
+    -- Older hand-written tool documents predate the image policy; denying the
+    -- tool keeps them working without silently enabling filesystem reads.
+    image <- values .:? "image" .!= ToolDeny
     subagent <- values .: "subagent"
     mcp <- values .: "mcp"
     pure
       ToolConfig
         { toolShell = shell
         , toolWebfetch = webfetch
+        , toolImage = image
         , toolSubagent = unSubagentConfigs subagent
         , toolMcp = unMcpServers mcp
         }

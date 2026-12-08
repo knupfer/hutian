@@ -48,6 +48,10 @@
     # - `shell` controls the `shell`, `shell_background`, `jobs`, `job_output`,
     #   and `job_kill` tools.
     # - `webfetch` controls direct http/https fetches.
+    # - `image` controls the model's `view_image` tool. With an @ask@ policy,
+    #   the model must get approval before reading a local image. Image parts
+    #   require an OpenAI-compatible `/v1/chat/completions` endpoint and a
+    #   vision-capable model.
     # - `subagent` maps names to subagents. Each is advertised as its own tool
     #   named after its configured name with its configured description and a
     #   `prompt` argument. Each subagent runs with its own upstream model,
@@ -66,6 +70,7 @@
     tools = {
       shell = "ask";
       webfetch = "deny";
+      image = "deny";
       subagent = { };
       mcp = { };
 
@@ -86,6 +91,7 @@
       #       tools = {
       #         shell = "deny";
       #         webfetch = "deny";
+      #         image = "deny";
       #         subagent = { };
       #         mcp = { };
       #       };
@@ -102,6 +108,7 @@
       #     tools = {
       #       shell = "deny";
       #       webfetch = "allow";
+      #       image = "deny";
       #       subagent = { };
       #       mcp = { };
       #     };

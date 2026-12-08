@@ -6,6 +6,7 @@ module TestSupport
   , withPseudoTerminalOutput
   , stdoutLlmOutput
   , testHttpClient
+  , withStaticHttpServer
   , newTestMcpSessions
   , stripAnsi
   , captureStdout
@@ -18,8 +19,9 @@ module TestSupport
   , testToolRuntimeWith
   ) where
 
+import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (MVar, newMVar, takeMVar, withMVar)
-import Control.Exception (IOException, finally, try)
+import Control.Exception (IOException, SomeException, catch, finally, try)
 import qualified Data.ByteString as BS
 import Data.Maybe (fromMaybe)
 import Hutian.Context (TurnContext (MainContext))
@@ -35,6 +37,20 @@ import Hutian.Tool.Exec (ToolRuntime (..))
 import Hutian.Tool.ResultText (defaultMaxToolResultBytes)
 import Hutian.Transcript.Recorder (Transcript, recordTranscriptMaybe)
 import Hutian.Verbosity (Verbosity (..))
+import Network.Socket
+  ( Family (AF_INET)
+  , SockAddr (SockAddrInet)
+  , SocketType (Stream)
+  , accept
+  , bind
+  , close
+  , defaultProtocol
+  , listen
+  , socket
+  , socketPort
+  , tupleToHostAddress
+  )
+import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
   ( createDirectory
   , getTemporaryDirectory
@@ -100,6 +116,25 @@ testHttpClient = unsafePerformIO newHttpClient
 -- | A fresh MCP session cache sharing the test connection pool.
 newTestMcpSessions :: IO McpSessionCache
 newTestMcpSessions = newMcpSessionCache testHttpClient
+
+-- | Serve one fixed HTTP response and call the action with its URL. The server
+-- accepts one connection, reads the request headers, and closes.
+withStaticHttpServer :: BS.ByteString -> (String -> IO a) -> IO a
+withStaticHttpServer response action = do
+  listener <- socket AF_INET Stream defaultProtocol
+  bind listener (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+  listen listener 1
+  port <- (fromIntegral <$> socketPort listener :: IO Int)
+  let url = "http://127.0.0.1:" ++ show port ++ "/resource"
+      serve =
+        ( do
+            (connection, _) <- accept listener
+            _ <- recv connection 4096
+            sendAll connection response `finally` close connection
+        )
+          `catch` \(_ :: SomeException) -> pure ()
+  _ <- forkIO serve
+  action url `finally` close listener
 
 -- | Stream LLM output to the test process's own stdout and stderr, so the
 -- capture helpers can observe it.
@@ -251,6 +286,7 @@ testToolRuntimeWith sessions directory jobs transcript output =
       , toolRuntimeOutput = output
       , toolRuntimeMcpSessions = sessions
       , toolRuntimeHttp = testHttpClient
+      , toolRuntimeImageSupport = True
       , toolRuntimeRecord = recordTranscriptMaybe transcript
       , toolRuntimeSubagent = \_ _ _ _ -> pure (Left "not configured")
       , toolRuntimeHandler = \_ _ _ _ _ _ -> pure (Left "not configured")

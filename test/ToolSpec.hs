@@ -16,6 +16,8 @@ import Control.Monad (void, when)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (dropWhileEnd, elemIndex, isInfixOf, isPrefixOf, isSuffixOf)
@@ -37,6 +39,7 @@ import Hutian.Jobs
   , maxJobWaitSeconds
   , waitSeconds
   )
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Json (jsonText)
 import Hutian.Output (Output (..), OutputEvent (..), interactiveOutput, silentOutput)
@@ -75,6 +78,7 @@ import TestSupport
   , testJobId
   , testToolRuntime
   , withPseudoTerminalOutput
+  , withStaticHttpServer
   , withTemporaryDirectory
   )
 
@@ -237,6 +241,23 @@ tests =
           (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow}))
           (ToolCall "call-1" "webfetch" "{\"url\":\"file:///etc/passwd\"}")
           @?= PlanRefuse "tool error: only http and https URLs are supported"
+    , testCase "view_image is advertised and plans follow the configured policy" $ do
+        let call = ToolCall "call-1" "view_image" "{\"path\":\"shot.png\"}"
+        map
+          toolNameOf
+          (toolDefinitionsFor (toolCatalog (defaultToolConfig {toolImage = ToolAllow})))
+          @?= ["view_image"]
+        planToolWith (toolCatalog (defaultToolConfig {toolImage = ToolAllow})) call
+          @?= PlanExecute RunNow (ViewImage "shot.png")
+        planToolWith (toolCatalog (defaultToolConfig {toolImage = ToolAsk})) call
+          @?= PlanExecute AskUser (ViewImage "shot.png")
+        planToolWith (toolCatalog defaultToolConfig) call
+          @?= PlanRefuse "tool error: the model view_image tool is disabled"
+    , testCase "view_image rejects an empty path" $
+        planToolWith
+          (toolCatalog (defaultToolConfig {toolImage = ToolAllow}))
+          (ToolCall "call-1" "view_image" "{\"path\":\"  \"}")
+          @?= PlanRefuse "tool error: the image path is empty"
     , testCase "subagent plans resolve the per-subagent tool name" $ do
         planToolWith configuredTools subagentCall
           @?= PlanExecute RunNow (RunSubagent cheapAgent "summarize this")
@@ -323,6 +344,64 @@ tests =
               assertBool
                 "stdout and stderr keep the order the command wrote them"
                 ("outerr\r\n" `isInfixOf` plain)
+    , testCase "view_image attaches a file to the conversation" $
+        withTemporaryDirectory "hutian-view-image" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            BS.writeFile (directory </> "shot.png") pngBytes
+            runtime <- testToolRuntime directory jobs Nothing silentOutput
+            (status, conversation) <-
+              runToolCallsWith
+                runtime
+                (toolCatalog (defaultToolConfig {toolImage = ToolAllow}))
+                emptyConversation
+                [ToolCall "call-1" "view_image" "{\"path\":\"shot.png\"}"]
+            status @?= ToolsCompleted
+            case conversation of
+              [ToolResultEntry "call-1" text, UserImagesEntry "" [image]] -> do
+                assertBool
+                  "the tool result names the image"
+                  ("[image: shot.png" `isInfixOf` text)
+                imageAttachmentName image @?= "shot.png"
+                imageAttachmentMime image @?= "image/png"
+                imageAttachmentBytes image @?= pngBytes
+              other -> assertFailure ("unexpected conversation: " ++ show other)
+    , testCase "webfetch attaches an image to the conversation" $
+        withStaticHttpServer (httpImageResponse pngBytes) $ \url ->
+          withTemporaryDirectory "hutian-webfetch-image" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              runtime <- testToolRuntime directory jobs Nothing silentOutput
+              (status, conversation) <-
+                runToolCallsWith
+                  runtime
+                  (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow}))
+                  emptyConversation
+                  [webfetchCallWith url]
+              status @?= ToolsCompleted
+              case conversation of
+                [ToolResultEntry "call-1" text, UserImagesEntry "" [image]] -> do
+                  assertBool
+                    "the tool result names the image"
+                    (("[image: " ++ url) `isInfixOf` text)
+                  imageAttachmentMime image @?= "image/png"
+                other -> assertFailure ("unexpected conversation: " ++ show other)
+    , testCase "webfetch omits images for the completion endpoint" $
+        withStaticHttpServer (httpImageResponse pngBytes) $ \url ->
+          withTemporaryDirectory "hutian-webfetch-image-omitted" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              base <- testToolRuntime directory jobs Nothing silentOutput
+              let runtime = base {toolRuntimeImageSupport = False}
+              (_, conversation) <-
+                runToolCallsWith
+                  runtime
+                  (toolCatalog (defaultToolConfig {toolWebfetch = ToolAllow}))
+                  emptyConversation
+                  [webfetchCallWith url]
+              case conversation of
+                [ToolResultEntry "call-1" text] -> do
+                  assertBool
+                    "the result explains the omission"
+                    ("[image omitted:" `isInfixOf` text)
+                other -> assertFailure ("unexpected conversation: " ++ show other)
     , testCase "a large shell result is capped and saved" $
         withTemporaryDirectory "hutian-tool-capped" $ \directory ->
           withJobRuntime directory directory $ \jobs -> do
@@ -1150,6 +1229,24 @@ shellCatalog policy = toolCatalog (defaultToolConfig {toolShell = policy})
 
 webfetchCall :: ToolCall
 webfetchCall = ToolCall "call-1" "webfetch" "{\"url\":\"https://example.test/page\"}"
+
+webfetchCallWith :: String -> ToolCall
+webfetchCallWith url =
+  ToolCall "call-1" "webfetch" (jsonText (object ["url" .= url]))
+
+pngBytes :: BS.ByteString
+pngBytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+httpImageResponse :: BS.ByteString -> BS.ByteString
+httpImageResponse body =
+  BS8.pack
+    ( "HTTP/1.1 200 OK\r\n"
+        ++ "Content-Type: image/png\r\n"
+        ++ "Content-Length: "
+        ++ show (BS.length body)
+        ++ "\r\nConnection: close\r\n\r\n"
+    )
+    <> body
 
 subagentCall :: ToolCall
 subagentCall = subagentCallWith "call-1" "summarize this"

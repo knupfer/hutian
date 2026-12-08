@@ -25,6 +25,11 @@ import Hutian.Editor (InputMode (..), initialPromptBuffers)
 import Hutian.History (History (..))
 import Hutian.Highlight (sanitizeOutput)
 import Hutian.Http.Client (newHttpClient)
+import Hutian.Image
+  ( ImageAttachment
+  , loadImageAttachmentNamed
+  , maxImagesPerPrompt
+  )
 import Hutian.Interrupt
   ( clearInterrupt
   , installInterruptHandler
@@ -64,7 +69,7 @@ import Hutian.Verbosity (Verbosity (..))
 import System.Directory (getCurrentDirectory, setCurrentDirectory)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.FilePath ((</>))
+import System.FilePath (isAbsolute, (</>))
 import System.IO (hIsTerminalDevice, stdin, stdout)
 
 main :: IO ()
@@ -75,6 +80,11 @@ main = do
   case parsed of
     Left message -> failLaunch message
     Right (launch, promptWords) -> do
+      terminals <- (&&) <$> hIsTerminalDevice stdin <*> hIsTerminalDevice stdout
+      -- Images are supplied for one batch prompt. The interactive shell has no
+      -- attachment command, so fail early instead of silently ignoring them.
+      when (terminals && null promptWords && not (null (launchImagePaths launch))) $
+        failUsage "hutian: --image requires a prompt argument"
       httpClient <- newHttpClient
       mcpSessions <- newMcpSessionCache httpClient
       settings <- discoverMcpSettings mcpSessions (launchLlm launch)
@@ -86,8 +96,6 @@ main = do
       -- --transcript path means the same place as the user's other paths.
       withTranscript (launchTranscript launch) $ \transcript -> do
         setCurrentDirectory "/"
-        terminals <-
-          (&&) <$> hIsTerminalDevice stdin <*> hIsTerminalDevice stdout
         -- An explicit prompt always means one batch turn, even on a terminal.
         let interactive = terminals && null promptWords
             sessionInfo =
@@ -123,7 +131,7 @@ main = do
                       }
               if interactive
                 then runInteractive env notices
-                else runBatch env promptWords
+                else runBatch env promptWords (launchImagePaths launch)
         withNotifyingJobRuntime
           directory
           workingDirectory
@@ -158,21 +166,52 @@ runInteractive env notices = do
 -- | One model turn with no terminal presentation. The prompt comes from the
 -- positional arguments, or from stdin when no arguments were given. Only the
 -- main agent's final answer is written to stdout.
-runBatch :: RuntimeEnv -> [String] -> IO ()
-runBatch env promptWords = do
+runBatch :: RuntimeEnv -> [String] -> [FilePath] -> IO ()
+runBatch env promptWords imagePaths = do
   clearInterrupt (envInterrupt env)
   message <- batchMessage promptWords
   case message of
     Left problem -> failUsage problem
     Right prompt -> do
-      result <- runBatchInput env prompt
+      images <- loadImages (envWorkingDirectory env) imagePaths
+      case images of
+        Left problem -> failUsage problem
+        Right attachments -> do
+          result <- runBatchInput env prompt attachments
+          case result of
+            Left problem -> do
+              consoleWriteErrorLine problem
+              exitWith (ExitFailure 1)
+            Right answer -> do
+              consoleWrite (trailingNewline (sanitizeOutput answer))
+              consoleFlush
+
+-- | Read every @--image@ path. The count is bounded so one prompt cannot send
+-- an unbounded number of attachments.
+loadImages :: FilePath -> [FilePath] -> IO (Either String [ImageAttachment])
+loadImages workingDirectory paths
+  | length paths > maxImagesPerPrompt =
+      pure
+        ( Left
+            ( "hutian: at most "
+                ++ show maxImagesPerPrompt
+                ++ " images may be attached to one prompt"
+            )
+        )
+  | otherwise = go [] paths
+  where
+    go collected [] = pure (Right (reverse collected))
+    go collected (path : rest) = do
+      -- The process moves to / before the batch turn so the sandbox working
+      -- directory is not pinned. Resolve relative image paths against the
+      -- project directory that was captured at startup.
+      let resolved
+            | isAbsolute path = path
+            | otherwise = workingDirectory </> path
+      result <- loadImageAttachmentNamed path resolved
       case result of
-        Left problem -> do
-          consoleWriteErrorLine problem
-          exitWith (ExitFailure 1)
-        Right answer -> do
-          consoleWrite (trailingNewline (sanitizeOutput answer))
-          consoleFlush
+        Left message -> pure (Left ("hutian: " ++ message))
+        Right image -> go (image : collected) rest
 
 -- | Positional arguments are the first user message. Without them, batch mode
 -- reads the message from stdin; an interactive stdin would have no prompt to

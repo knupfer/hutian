@@ -12,6 +12,7 @@ import qualified Data.Text as Text
 import qualified Data.Vector as Vector
 import Data.Word (Word8)
 import Hutian.Conversation (ConversationEntry (..), ToolCall (..), emptyConversation)
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Llm
 import Hutian.Policy (ToolPolicy (..))
 import Hutian.Tool.Catalog (ToolCatalog, catalogShell, toolCatalog)
@@ -28,6 +29,9 @@ import Test.Tasty.QuickCheck (testProperty)
 
 shellTools :: ToolPolicy -> ToolCatalog
 shellTools policy = toolCatalog (defaultToolConfig {toolShell = policy})
+
+pngBytes :: BS.ByteString
+pngBytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
 testSettings :: Api -> ToolCatalog -> String -> String -> LlmSettings
 testSettings api tools model systemPrompt =
@@ -173,6 +177,34 @@ unitTests =
                 Right _ -> assertFailure ("invalid timeout accepted: " ++ value)
           )
           ["0", "-1", "many", show (maxShellTimeoutSeconds + 1)]
+    , testCase "parseLlmLaunchWithFiles accepts repeated image paths" $ do
+        case
+            parseLlmLaunchWithFiles
+              []
+              (launchArguments ["--image", "a.png", "--image", "b.jpg"])
+          of
+            Right (launch, []) ->
+              launchImagePaths launch @?= ["a.png", "b.jpg"]
+            other -> assertFailure ("unexpected parse: " ++ show other)
+    , testCase "images require the chat endpoint" $ do
+        let arguments =
+              [ "--llama-url"
+              , "http://example.test/completion"
+              , "--verbosity"
+              , "high"
+              , "--model"
+              , "m"
+              , "--system-prompt"
+              , ""
+              , "--image"
+              , "a.png"
+              ]
+        case parseLlmLaunchWithFiles [] arguments of
+          Left message ->
+            assertBool
+              "the error names the chat endpoint"
+              ("/v1/chat/completions" `isInfixOf` message)
+          Right _ -> assertFailure "the completion endpoint must reject images"
     , testCase "tools-file policies must agree with explicit flags" $ do
         let toolsJson =
               "{\"shell\":\"ask\",\"webfetch\":\"deny\",\"subagent\":{},\"mcp\":{}}"
@@ -563,6 +595,41 @@ unitTests =
                   other -> assertFailure ("unexpected messages: " ++ show other)
               other -> assertFailure ("missing messages: " ++ show other)
           other -> assertFailure ("unexpected request body: " ++ show other)
+    , testCase "chat request body sends image parts" $
+        case
+            requestBodyForWithImages
+              (testSettings ChatApi (shellTools ToolDeny) "test-model" "")
+              emptyConversation
+              "see this"
+              [ImageAttachment "shot.png" "image/png" pngBytes]
+          of
+            Object body ->
+              case KeyMap.lookup "messages" body of
+                Just (Array messages) ->
+                  case Vector.toList messages of
+                    [Object userMessage] ->
+                      case KeyMap.lookup "content" userMessage of
+                        Just (Array parts) ->
+                          case Vector.toList parts of
+                            [Object textPart, Object imagePart] -> do
+                              KeyMap.lookup "type" textPart @?= Just (String "text")
+                              KeyMap.lookup "text" textPart @?= Just (String "see this")
+                              KeyMap.lookup "type" imagePart @?= Just (String "image_url")
+                              case KeyMap.lookup "image_url" imagePart of
+                                Just (Object imageUrl) ->
+                                  assertBool
+                                    "expected a base64 data URI"
+                                    ( maybe
+                                        False
+                                        (containsText "data:image/png;base64,")
+                                        (KeyMap.lookup "url" imageUrl)
+                                    )
+                                other -> assertFailure ("unexpected image_url: " ++ show other)
+                            other -> assertFailure ("unexpected content parts: " ++ show other)
+                        other -> assertFailure ("unexpected content: " ++ show other)
+                    other -> assertFailure ("unexpected messages: " ++ show other)
+                other -> assertFailure ("missing messages: " ++ show other)
+            other -> assertFailure ("unexpected request body: " ++ show other)
     , testCase "chat request includes prior conversation and terminal history" $
         case
             requestBodyFor

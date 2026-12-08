@@ -18,6 +18,7 @@ import Data.Aeson (ToJSON (..), Value (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, intercalate)
@@ -29,6 +30,10 @@ import Hutian.Conversation
   )
 import Hutian.Editor (InputMode (..))
 import Hutian.Fence (shiftMarkdownHeadings)
+import Hutian.Image
+  ( ImageAttachment (..)
+  , imageMarker
+  )
 import Hutian.Jobs (Job (..), jobIdText, jobStatusText)
 import Hutian.Render (ToolApproval (..))
 import System.FilePath
@@ -66,6 +71,7 @@ data TranscriptEvent
   = TranscriptSessionStarted SessionInfo
   | TranscriptSessionEnded String
   | TranscriptInput InputMode String
+  | TranscriptImage TurnContext ImageAttachment
   | TranscriptTerminalCommand String
   | TranscriptReasoning TurnContext String
   | TranscriptAssistant TurnContext String [ToolCall]
@@ -133,6 +139,7 @@ eventType event =
     TranscriptSessionStarted {} -> "session.start"
     TranscriptSessionEnded {} -> "session.end"
     TranscriptInput {} -> "input"
+    TranscriptImage {} -> "image"
     TranscriptTerminalCommand {} -> "term.command"
     TranscriptReasoning {} -> "reasoning"
     TranscriptAssistant {} -> "assistant"
@@ -153,6 +160,10 @@ eventFields event =
     TranscriptSessionEnded reason -> ["reason" .= reason]
     TranscriptInput mode text ->
       ["mode" .= inputModeName mode, "text" .= text]
+    TranscriptImage context image ->
+      [ "context" .= contextName context
+      , "image" .= imageJSON image
+      ]
     TranscriptTerminalCommand text -> ["text" .= text]
     TranscriptReasoning context text ->
       ["context" .= contextName context, "text" .= text]
@@ -208,6 +219,7 @@ renderTranscriptEvent at event =
     TranscriptSessionEnded reason ->
       "\n---\nSession ended at " ++ at ++ " (" ++ reason ++ ").\n"
     TranscriptInput mode text -> section (inputLabel mode) text
+    TranscriptImage _ image -> "\n> " ++ imageMarker image ++ "\n"
     TranscriptTerminalCommand text -> section "shell" text
     TranscriptReasoning context text
       | all isSpace text -> ""
@@ -288,6 +300,14 @@ toolOutcomeOk :: ToolOutcome -> Bool
 toolOutcomeOk ToolSucceeded = True
 toolOutcomeOk ToolFailed = False
 
+imageJSON :: ImageAttachment -> Value
+imageJSON image =
+  object
+    [ "name" .= imageAttachmentName image
+    , "mimeType" .= imageAttachmentMime image
+    , "bytes" .= BS.length (imageAttachmentBytes image)
+    ]
+
 toolCallJSON :: ToolCall -> Value
 toolCallJSON call =
   object
@@ -301,6 +321,12 @@ conversationEntryJSON entry =
   case entry of
     UserEntry text ->
       object ["kind" .= ("user" :: String), "text" .= text]
+    UserImagesEntry text images ->
+      object
+        [ "kind" .= ("user" :: String)
+        , "text" .= text
+        , "images" .= map imageJSON images
+        ]
     AssistantEntry text ->
       object ["kind" .= ("assistant" :: String), "text" .= text]
     TerminalEntry command ->

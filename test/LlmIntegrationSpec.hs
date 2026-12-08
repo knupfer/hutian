@@ -13,6 +13,7 @@ import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Hutian.Agent (RuntimeEnv (..), runBatchInput)
 import Hutian.Conversation (ConversationEntry (..), ToolCall (..))
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Interrupt (newInterruptFlag)
 import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Mcp (newMcpSessionCache)
@@ -113,7 +114,7 @@ tests =
                     }
             captured <-
               timeout 7000000 $
-                captureStdout (runBatchInput env "hello")
+                captureStdout (runBatchInput env "hello" [])
             (result, output) <-
               maybe
                 (assertFailure "runBatchInput timed out" >> pure (Left "", ""))
@@ -121,6 +122,47 @@ tests =
                 captured
             output @?= ""
             result @?= Right "# Answer\n**bold**\n"
+    , testCase "runBatchInput sends image content parts" $ do
+        (port, requestVar) <- startFakeServer streamingChunks
+        flag <- newInterruptFlag
+        mcpSessions <- newMcpSessionCache testHttpClient
+        toolCatalogs <- newToolCatalogCache
+        withTemporaryDirectory "hutian-batch-image" $ \directory ->
+          withJobRuntime directory directory $ \jobs -> do
+            let env =
+                  RuntimeEnv
+                    { envWorkingDirectory = directory
+                    , envJobs = jobs
+                    , envSettings = settingsFor port
+                    , envInterrupt = flag
+                    , envHttp = testHttpClient
+                    , envMcpSessions = mcpSessions
+                    , envToolCatalogs = toolCatalogs
+                    , envMaxToolResultBytes = defaultMaxToolResultBytes
+                    , envShellTimeoutSeconds = defaultShellTimeoutSeconds
+                    , envRecord = const (pure ())
+                    , envOutput = silentOutput
+                    }
+                image =
+                  ImageAttachment
+                    "shot.png"
+                    "image/png"
+                    (BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            captured <-
+              timeout 7000000 $
+                captureStdout (runBatchInput env "see this" [image])
+            (result, output) <-
+              maybe
+                (assertFailure "runBatchInput timed out" >> pure (Left "", ""))
+                pure
+                captured
+            output @?= ""
+            result @?= Right "# Answer\n**bold**\n"
+            request <- fromMaybe "" <$> timeout 2000000 (takeMVar requestVar)
+            assertBool "the request carries an image part" ("\"image_url\"" `isInfixOf` request)
+            assertBool
+              "the image part carries a data URI"
+              ("data:image/png;base64," `isInfixOf` request)
     , testCase "runLlmWithTools returns streamed tool calls" $ do
         (port, _) <- startFakeServer toolCallChunks
         flag <- newInterruptFlag

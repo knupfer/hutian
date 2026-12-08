@@ -39,6 +39,7 @@ common dependencies
       aeson
     , ansi-terminal
     , base >=4.20 && <5
+    , base64-bytestring
     , bytestring
     , colour
     , containers
@@ -72,6 +73,7 @@ library
       Hutian.Highlight
       Hutian.History
       Hutian.Http.Body
+      Hutian.Image
       Hutian.Http.Client
       Hutian.Http.Error
       Hutian.Http.Wire
@@ -157,6 +159,7 @@ test-suite hutian-shell-test
       EditorSpec
       HighlightSpec
       HistorySpec
+      ImageSpec
       InterruptSpec
       JobsSpec
       LlmIntegrationSpec

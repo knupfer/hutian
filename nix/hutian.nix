@@ -192,6 +192,26 @@ let
       source_dir=$(pwd -P)
 
       user_args=("$@")
+      image_args=()
+
+      # Only leading --image options are launcher options. Everything after the
+      # first other argument is the prompt, matching the batch mode contract.
+      while [ "''${#user_args[@]}" -gt 0 ]; do
+        case "''${user_args[0]}" in
+          --image)
+            if [ "''${#user_args[@]}" -lt 2 ]; then
+              echo "hutian: missing value for --image" >&2
+              exit 2
+            fi
+            image_args+=(--image "''${user_args[1]}")
+            user_args=("''${user_args[@]:2}")
+            ;;
+          *)
+            break
+            ;;
+        esac
+      done
+
       transcript_host=""
 
       ${optionalString transcript ''
@@ -364,7 +384,8 @@ let
         --model-file /run/hutian-config/model \
         --system-prompt-file /run/hutian-config/system-prompt \
         "''${llm_args[@]}" \
-        "''${transcript_args[@]}"
+        "''${transcript_args[@]}" \
+        "''${image_args[@]}"
       if [ "''${#user_args[@]}" -gt 0 ]; then
         set -- "$@" -- "''${user_args[@]}"
       fi

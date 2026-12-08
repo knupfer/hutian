@@ -3,7 +3,7 @@
 -- | HTTP helpers for the model's webfetch tool. Fetching is IO; result
 -- formatting is pure so it can be tested without a network.
 module Hutian.Web
-  ( FetchResult (FetchResult)
+  ( FetchResult (..)
   , fetchResultText
   , fetchUrl
   ) where
@@ -14,6 +14,13 @@ import qualified Data.ByteString.Char8 as BS8
 import Hutian.Http.Body (readBodyAtMost)
 import Hutian.Http.Client (HttpClient, httpManager)
 import Hutian.Http.Error (trySync)
+import Hutian.Image
+  ( ImageAttachment
+  , defaultMaxImageBytes
+  , imageAttachmentFromBytes
+  , imageMarker
+  , supportedImageMime
+  )
 import Hutian.Json (decodeUtf8Lenient)
 import Hutian.Render (trailingNewline)
 import Hutian.Version (hutianVersion)
@@ -34,6 +41,8 @@ data FetchResult = FetchResult
   { fetchStatus :: Int
   , fetchContentType :: String
   , fetchBody :: String
+  , -- | An image response that can be attached to the model message.
+    fetchImage :: Maybe ImageAttachment
   }
   deriving stock (Eq, Show)
 
@@ -46,8 +55,12 @@ fetchResultText result =
       ++ show (fetchStatus result)
       ++ contentTypeSuffix
       ++ "\n\n"
-      ++ fetchBody result
+      ++ body
   where
+    body =
+      case fetchImage result of
+        Just image -> imageMarker image
+        Nothing -> fetchBody result
     contentTypeSuffix
       | null (fetchContentType result) = ""
       | otherwise = " (" ++ fetchContentType result ++ ")"
@@ -72,20 +85,36 @@ fetchUrl http url = do
               , checkResponse = \_ _ -> pure ()
               }
       withResponse request manager $ \response -> do
+        let contentType =
+              maybe "" decodeHeader (lookup hContentType (responseHeaders response))
+            imageResponse = supportedImageMime contentType
+            bodyLimit
+              | imageResponse = defaultMaxImageBytes + 1
+              | otherwise = maxWebBody
         bodyResult <-
           timeout
             webTimeoutMicros
-            (readBodyAtMost maxWebBody (brRead (responseBody response)))
+            (readBodyAtMost bodyLimit (brRead (responseBody response)))
         pure $ case bodyResult of
           Nothing -> Left "webfetch: response body timed out"
           Just body ->
-            Right
-              FetchResult
-                { fetchStatus = statusCode (responseStatus response)
-                , fetchContentType =
-                    maybe "" decodeHeader (lookup hContentType (responseHeaders response))
-                , fetchBody = decodeUtf8Lenient body
-                }
+            let image
+                  | imageResponse =
+                      either (const Nothing) Just (imageAttachmentFromBytes url body)
+                  | otherwise = Nothing
+                text
+                  | imageResponse =
+                      case image of
+                        Just _ -> ""
+                        Nothing -> "[image response could not be attached]"
+                  | otherwise = decodeUtf8Lenient body
+             in Right
+                  FetchResult
+                    { fetchStatus = statusCode (responseStatus response)
+                    , fetchContentType = contentType
+                    , fetchBody = text
+                    , fetchImage = image
+                    }
 
 -- | Fetches should answer quickly; a stuck fetch must not hold an LLM turn
 -- open indefinitely.

@@ -6,6 +6,7 @@ import Control.Monad (forM_)
 import Data.Aeson (Value, object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as BS
 import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Text as Text
 import Hutian.Context (TurnContext (MainContext))
@@ -14,6 +15,7 @@ import Hutian.Conversation
   , ToolCall (..)
   )
 import Hutian.Editor (InputMode (..))
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Jobs (Job (..), JobStatus (..))
 import Hutian.Render (ToolApproval (..))
 import Hutian.Transcript
@@ -190,6 +192,59 @@ tests =
                 ]
             )
         renderTranscriptEvent "now" snapshot @?= ""
+    , testCase "conversation snapshots name images without embedding them" $ do
+        let image =
+              ImageAttachment
+                "shot.png"
+                "image/png"
+                (BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            snapshot = TranscriptConversationSnapshot [UserImagesEntry "look" [image]]
+        (Aeson.decode (encodeTranscriptEvent "now" snapshot) :: Maybe Value)
+          @?= Just
+            ( object
+                [ "schema" .= (1 :: Int)
+                , "at" .= ("now" :: String)
+                , "type" .= ("conversation.snapshot" :: String)
+                , "conversation"
+                    .= [ object
+                           [ "kind" .= ("user" :: String)
+                           , "text" .= ("look" :: String)
+                           , "images"
+                               .= [ object
+                                      [ "name" .= ("shot.png" :: String)
+                                      , "mimeType" .= ("image/png" :: String)
+                                      , "bytes" .= (8 :: Int)
+                                      ]
+                                  ]
+                           ]
+                       ]
+                ]
+            )
+        renderTranscriptEvent "now" snapshot @?= ""
+    , testCase "image events record metadata and render a marker" $ do
+        let image =
+              ImageAttachment
+                "shot.png"
+                "image/png"
+                (BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            event = TranscriptImage MainContext image
+        (Aeson.decode (encodeTranscriptEvent "now" event) :: Maybe Value)
+          @?= Just
+            ( object
+                [ "schema" .= (1 :: Int)
+                , "at" .= ("now" :: String)
+                , "type" .= ("image" :: String)
+                , "context" .= ("" :: String)
+                , "image"
+                    .= object
+                      [ "name" .= ("shot.png" :: String)
+                      , "mimeType" .= ("image/png" :: String)
+                      , "bytes" .= (8 :: Int)
+                      ]
+                ]
+            )
+        renderTranscriptEvent "now" event
+          @?= "\n> [image: shot.png (image/png, 8 bytes)]\n"
     , testCase "streamed reasoning is one markdown block and both files are written" $
         withTemporaryDirectory "hutian-transcript" $ \directory -> do
           let base = directory </> "session"

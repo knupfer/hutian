@@ -21,6 +21,7 @@ import Hutian.Conversation
   , ToolCall (..)
   , emptyConversation
   )
+import Hutian.Image (ImageAttachment (..))
 import Hutian.Jobs.Runtime (withJobRuntime)
 import Hutian.Json (jsonInt, jsonText, lookupField)
 import Hutian.Mcp
@@ -113,7 +114,7 @@ tests =
                       discoveredServer
                       searchTool
                       (object ["query" .= ("haskell" :: String)])
-                  result @?= Right (McpToolSucceeded "Found results")
+                  result @?= Right (McpToolSucceeded "Found results" [])
                 [] -> assertFailure "discovery returned no tools"
             _ -> assertFailure "discovery did not return exactly one server"
           bodies <- reverse <$> readIORef requests
@@ -177,9 +178,9 @@ tests =
                 searchTool : _ -> do
                   let arguments = object ["query" .= ("haskell" :: String)]
                   callMcpToolWithSessions sessions discoveredServer searchTool arguments
-                    >>= (@?= Right (McpToolSucceeded "Found results"))
+                    >>= (@?= Right (McpToolSucceeded "Found results" []))
                   callMcpToolWithSessions sessions discoveredServer searchTool arguments
-                    >>= (@?= Right (McpToolSucceeded "Found results"))
+                    >>= (@?= Right (McpToolSucceeded "Found results" []))
                   bodies <- reverse <$> readIORef requests
                   let initializeBodies =
                         filter
@@ -390,6 +391,69 @@ tests =
               status @?= ToolsCompleted
               readIORef handled >>= (@?= False)
               conversation @?= [ToolResultEntry "call-1" "MCP tool error: nope\n"]
+    , testCase "MCP image content is attached to the conversation" $
+        withMcpUpstreamWithToolResult fakeImageToolResult $ \port _ ->
+          withTemporaryDirectory "hutian-mcp-image" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              let server =
+                    McpServerConfig
+                      { mcpServerName = "demo"
+                      , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                      , mcpServerPolicy = ToolAllow
+                      , mcpHandlers = HandlerConfigs Map.empty
+                      }
+              sessions <- newTestMcpSessions
+              discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
+              runtime <-
+                testToolRuntimeWith sessions directory jobs Nothing silentOutput
+              let catalog =
+                    withMcpServers discovered
+                      (toolCatalog (defaultToolConfig {toolMcp = [server]}))
+              (status, conversation) <-
+                runToolCallsWith
+                  runtime
+                  catalog
+                  emptyConversation
+                  [ToolCall "call-1" "mcp__demo__search" "{\"query\":\"haskell\"}"]
+              status @?= ToolsCompleted
+              case conversation of
+                [ToolResultEntry "call-1" text, UserImagesEntry "" [image]] -> do
+                  assertBool
+                    "the tool result names the image"
+                    ("[image attached" `isInfixOf` text)
+                  imageAttachmentMime image @?= "image/png"
+                other -> assertFailure ("unexpected conversation: " ++ show other)
+    , testCase "MCP image content is omitted for completion endpoints" $
+        withMcpUpstreamWithToolResult fakeImageToolResult $ \port _ ->
+          withTemporaryDirectory "hutian-mcp-image-omitted" $ \directory ->
+            withJobRuntime directory directory $ \jobs -> do
+              let server =
+                    McpServerConfig
+                      { mcpServerName = "demo"
+                      , mcpServerUrl = "http://127.0.0.1:" ++ show port ++ "/mcp"
+                      , mcpServerPolicy = ToolAllow
+                      , mcpHandlers = HandlerConfigs Map.empty
+                      }
+              sessions <- newTestMcpSessions
+              discovered <- discoverMcpServers sessions (\_ -> pure ()) [server]
+              base <-
+                testToolRuntimeWith sessions directory jobs Nothing silentOutput
+              let runtime = base {toolRuntimeImageSupport = False}
+                  catalog =
+                    withMcpServers discovered
+                      (toolCatalog (defaultToolConfig {toolMcp = [server]}))
+              (_, conversation) <-
+                runToolCallsWith
+                  runtime
+                  catalog
+                  emptyConversation
+                  [ToolCall "call-1" "mcp__demo__search" "{\"query\":\"haskell\"}"]
+              case conversation of
+                [ToolResultEntry "call-1" text] ->
+                  assertBool
+                    "the result explains the omission"
+                    ("[images omitted:" `isInfixOf` text)
+                other -> assertFailure ("unexpected conversation: " ++ show other)
     , testCase "a denied MCP server is not contacted" $ do
         let server =
               McpServerConfig
@@ -669,6 +733,10 @@ fakeToolCallResult =
 fakeToolErrorResult :: ByteString
 fakeToolErrorResult =
   "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"nope\"}]}"
+
+fakeImageToolResult :: ByteString
+fakeImageToolResult =
+  "{\"content\":[{\"type\":\"image\",\"data\":\"iVBORw0KGgo=\",\"mimeType\":\"image/png\"}]}"
 
 responseForExpiring :: ExpiringMcpState -> ByteString -> IO ByteString
 responseForExpiring state request

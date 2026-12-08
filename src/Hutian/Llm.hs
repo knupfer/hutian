@@ -11,6 +11,7 @@ module Hutian.Llm
   , LlmOutput (..)
   , loadLlmLaunch
   , runLlmWithTools
+  , runLlmWithToolsWithImages
   , runLlmContinuation
   ) where
 
@@ -31,6 +32,7 @@ import qualified Data.Text.IO as TextIO
 import Hutian.Conversation (Conversation)
 import Hutian.Http.Body (readBodyAtMost)
 import Hutian.Http.Client (HttpClient, httpManager)
+import Hutian.Image (ImageAttachment)
 import Hutian.Interrupt (InterruptFlag, isInterrupted, raceInterruptWith)
 import Hutian.Llm.Presentation
   ( StreamPresenter
@@ -104,11 +106,24 @@ loadLlmWith parse arguments =
         pure text
 
 runLlmWithTools :: LlmOutput -> InterruptFlag -> LlmSettings -> Conversation -> String -> IO LlmResult
-runLlmWithTools output interruptFlag settings conversation prompt
-  | all isSpace prompt = pure emptyLlmResult
+runLlmWithTools output interruptFlag settings conversation prompt =
+  runLlmWithToolsWithImages output interruptFlag settings conversation prompt []
+
+-- | Send an initial prompt with images. A prompt may be empty when it consists
+-- only of images, so the blank check must consider both.
+runLlmWithToolsWithImages
+  :: LlmOutput
+  -> InterruptFlag
+  -> LlmSettings
+  -> Conversation
+  -> String
+  -> [ImageAttachment]
+  -> IO LlmResult
+runLlmWithToolsWithImages output interruptFlag settings conversation prompt images
+  | all isSpace prompt && null images = pure emptyLlmResult
   | otherwise =
       runRequest output interruptFlag settings $
-        requestBodyFor settings conversation prompt
+        requestBodyForWithImages settings conversation prompt images
 
 -- | Continue a conversation after tool results have been appended.
 runLlmContinuation :: LlmOutput -> InterruptFlag -> LlmSettings -> Conversation -> IO LlmResult

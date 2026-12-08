@@ -10,6 +10,7 @@ module Hutian.Tool.Catalog
   ( ToolCatalog
   , catalogShell
   , catalogWebfetch
+  , catalogImage
   , catalogSubagents
   , catalogMcp
   , toolCatalog
@@ -100,6 +101,7 @@ instance FromJSON McpTool where
 data ToolCatalog = ToolCatalog
   { catalogShell :: ToolPolicy
   , catalogWebfetch :: ToolPolicy
+  , catalogImage :: ToolPolicy
   , catalogSubagents :: [SubagentConfig]
   , catalogMcp :: [McpServer]
   }
@@ -111,6 +113,7 @@ toolCatalog config =
   ToolCatalog
     { catalogShell = toolShell config
     , catalogWebfetch = toolWebfetch config
+    , catalogImage = toolImage config
     , catalogSubagents = toolSubagent config
     , catalogMcp = [McpServer server [] | server <- toolMcp config]
     }

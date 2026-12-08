@@ -37,6 +37,11 @@ import Data.Char (isAlphaNum, isAscii, isSpace)
 import Data.List (intercalate)
 import qualified Data.Text as Text
 import Hutian.Context (sanitizeLabelText)
+import Hutian.Image
+  ( ImageAttachment
+  , imageAttachmentFromBase64
+  , maxImagesPerToolResult
+  )
 import Hutian.Json
   ( jsonInt
   , jsonText
@@ -73,8 +78,8 @@ mcpErrorText (McpProtocolError message) = message
 -- tool itself reported that it failed. Callers must not run result handlers for
 -- 'McpToolFailed'.
 data McpToolOutcome
-  = McpToolSucceeded String
-  | McpToolFailed String
+  = McpToolSucceeded String [ImageAttachment]
+  | McpToolFailed String [ImageAttachment]
   deriving stock (Eq, Show)
 
 mcpInitializeRequest :: Int -> Value
@@ -241,16 +246,17 @@ parseTool tool@(Object fields) =
 parseTool _ = protocolError "MCP tool is not an object"
 
 -- | Turn a @tools/call@ result into a typed outcome. MCP servers return one or
--- more content parts; text and resource parts are unwrapped, while other
--- content types are labelled without copying their payload. A server-reported
--- @isError@ result becomes 'McpToolFailed', so callers can bypass result
--- handlers and record a failed tool call.
+-- more content parts. Text and resource parts become text, image parts become
+-- attachments, and other content types are labelled without copying their
+-- payload. A server-reported @isError@ result becomes 'McpToolFailed', so
+-- callers can bypass result handlers and record a failed tool call.
 mcpToolOutcome :: Value -> Either McpError McpToolOutcome
 mcpToolOutcome value =
   case value of
     Object fields -> do
-      let content =
-            maybe [] (map contentText) (lookupArray "content" fields)
+      let parts = maybe [] (map contentPart) (lookupArray "content" fields)
+          content = map fst parts
+          images = take maxImagesPerToolResult (concatMap snd parts)
           structured =
             maybe "" jsonText (lookupField "structuredContent" fields)
           text
@@ -258,26 +264,39 @@ mcpToolOutcome value =
             | otherwise = intercalate "\n" content
       pure $
         if lookupBoolField "isError" fields
-          then McpToolFailed ("MCP tool error: " ++ text)
-          else McpToolSucceeded text
+          then McpToolFailed ("MCP tool error: " ++ text) images
+          else McpToolSucceeded text images
     _ -> protocolError "MCP tool result is not an object"
 
-contentText :: Value -> String
-contentText (Object fields) =
+-- | Unwrap one content block into model-visible text and any attachments. The
+-- base64 payload never becomes text; a compact marker stands in for it.
+contentPart :: Value -> (String, [ImageAttachment])
+contentPart (Object fields) =
   case lookupTextField "type" fields of
-    Just "text" -> maybe "" Text.unpack (lookupTextField "text" fields)
+    Just "text" -> (maybe "" Text.unpack (lookupTextField "text" fields), [])
+    Just "image" -> imagePart fields
     Just "resource" ->
-      case lookupObject "resource" fields of
-        Just resource ->
-          maybe
-            (jsonText (Object fields))
-            Text.unpack
-            (lookupTextField "text" resource)
-        _ -> jsonText (Object fields)
+      ( case lookupObject "resource" fields of
+          Just resource ->
+            maybe
+              (jsonText (Object fields))
+              Text.unpack
+              (lookupTextField "text" resource)
+          _ -> jsonText (Object fields)
+      , []
+      )
     Just contentType ->
-      "[MCP " ++ Text.unpack contentType ++ " content]"
-    _ -> jsonText (Object fields)
-contentText value = jsonText value
+      ("[MCP " ++ Text.unpack contentType ++ " content]", [])
+    _ -> (jsonText (Object fields), [])
+  where
+    imagePart values =
+      case (lookupTextField "data" values, lookupTextField "mimeType" values) of
+        (Just payload, Just mime) ->
+          case imageAttachmentFromBase64 "MCP image" (Text.unpack mime) payload of
+            Right image -> ("[image attached: " ++ Text.unpack mime ++ "]", [image])
+            Left message -> ("[MCP image content not attached: " ++ message ++ "]", [])
+        _ -> ("[MCP image content without data or MIME type]", [])
+contentPart value = (jsonText value, [])
 -- | Extract every non-empty @data:@ payload from a server-sent event body.
 -- MCP responses are one JSON document per event; multi-line data fields are
 -- joined. Servers also send comment or keep-alive events with empty data, which

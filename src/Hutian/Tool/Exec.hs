@@ -33,15 +33,18 @@ import Control.Concurrent.STM
 import Control.Exception (finally, onException)
 import Control.Monad (forM, replicateM, when)
 import Data.Aeson (Value)
+import Data.Maybe (isJust)
 import Hutian.Conversation
   ( Conversation
   , ToolCall (..)
   , abortedToolMessage
   , appendToolResult
+  , appendUserWithImages
   )
 import Hutian.Context (TurnContext)
 import Hutian.Http.Client (HttpClient)
 import Hutian.Http.Error (trySync)
+import Hutian.Image (imageMarker, loadImageAttachmentNamed)
 import Hutian.Interrupt (InterruptFlag, raceInterruptWith)
 import Hutian.Json (jsonText)
 import Hutian.Jobs
@@ -108,13 +111,14 @@ import Hutian.Transcript
   , ToolResult (..)
   , TranscriptEvent (..)
   )
-import Hutian.Web (fetchResultText, fetchUrl)
+import Hutian.Web (fetchImage, fetchResultText, fetchUrl)
 import Hutian.Verbosity
   ( RenderMode (..)
   , Verbosity (..)
   , outputBodyVisible
   , renderMode
   )
+import System.FilePath (isAbsolute, (</>))
 
 -- | One captured foreground command.
 data ShellResult = ShellResult
@@ -141,6 +145,8 @@ data ToolRuntime = ToolRuntime
   , toolRuntimeOutput :: Output
   , toolRuntimeMcpSessions :: McpSessionCache
   , toolRuntimeHttp :: HttpClient
+  , -- | Whether the configured endpoint can carry image content parts.
+    toolRuntimeImageSupport :: Bool
   -- | Structured recording, independent of what the terminal displays. The
   -- recorder callback lets a batched call queue events for ordered replay.
   , toolRuntimeRecord :: TranscriptEvent -> IO ()
@@ -512,6 +518,12 @@ actionPresentation output context call action =
         , actionConfirm = outputConfirmToolCommand output context "webfetch" url
         , actionDenial = denial "webfetch"
         }
+    ViewImage path ->
+      ActionPresentation
+        { actionStart = present (PresentToolCommand context "view_image" path)
+        , actionConfirm = outputConfirmToolCommand output context "view_image" path
+        , actionDenial = denial "viewing the image"
+        }
     CallMcp server tool arguments ->
       let displayName = mcpToolDisplayName (mcpServerNameOf server) (mcpToolName tool)
           start = presentMcpArguments output context displayName arguments
@@ -597,10 +609,18 @@ runToolCallWithPlan runtime conversation call plan = do
     showOutputBody = outputBodyVisible toolOutput
     present = outputPresent output
 
-    finishWith outcome run diagnostic message = do
+    finishWith outcome run diagnostic =
+      finishWithImages outcome run diagnostic []
+
+    finishWithImages outcome run diagnostic images message = do
       when diagnostic (outputDiagnostic output message)
       recordToolResult outcome message
-      pure (run, appendToolResult (toolCallId call) message conversation)
+      let withResult =
+            appendToolResult (toolCallId call) message conversation
+          withImages
+            | null images = withResult
+            | otherwise = appendUserWithImages "" images withResult
+      pure (run, withImages)
 
     aborted = finishWith ToolFailed ToolsAborted False abortedToolMessage
 
@@ -611,7 +631,13 @@ runToolCallWithPlan runtime conversation call plan = do
     -- contains the output.
     finishFailure = finishWith ToolFailed ToolsCompleted False
 
+    finishFailureWith =
+      finishWithImages ToolFailed ToolsCompleted False
+
     finishRaw = finishWith ToolSucceeded ToolsCompleted False
+
+    finishRawWith =
+      finishWithImages ToolSucceeded ToolsCompleted False
 
     recordToolResult outcome message =
       recordTool runtime
@@ -620,9 +646,9 @@ runToolCallWithPlan runtime conversation call plan = do
             (ToolResult (toolCallId call) transcriptName outcome message)
         )
 
-    finishResult handlerConfig serverName toolName raw =
+    finishResult handlerConfig serverName toolName raw images =
       case handlerConfig of
-        Nothing -> finishRaw raw
+        Nothing -> finishRawWith images raw
         Just config -> do
           result <-
             outputSubagentCursor output
@@ -642,8 +668,7 @@ runToolCallWithPlan runtime conversation call plan = do
               -- tool result recorded in the transcript and is subject to the
               -- same model-visible budget.
               (text, _) <- limitResult runtime answer
-              recordToolResult ToolSucceeded text
-              pure (ToolsCompleted, appendToolResult (toolCallId call) text conversation)
+              finishWithImages ToolSucceeded ToolsCompleted False images text
 
     executeAction action =
       case toolRuntimeInterrupt runtime of
@@ -664,6 +689,7 @@ runToolCallWithPlan runtime conversation call plan = do
           runJobOutputTool target requestedLines requestedWait
         KillJob target -> runJobKillTool target
         FetchUrl url -> runWebfetchTool url
+        ViewImage path -> runViewImageTool path
         RunSubagent agent prompt -> runSubagentTool agent prompt
         CallMcp server tool arguments -> runMcpTool server tool arguments
 
@@ -741,9 +767,33 @@ runToolCallWithPlan runtime conversation call plan = do
       case result of
         Left message -> finishError message
         Right fetched -> do
-          (text, _) <- limitResult runtime (fetchResultText fetched)
+          let maybeImage = fetchImage fetched
+              images
+                | toolRuntimeImageSupport runtime = maybe [] pure maybeImage
+                | otherwise = []
+              omitted
+                | null images && isJust maybeImage =
+                    "\n[image omitted: the completion endpoint cannot carry images]"
+                | otherwise = ""
+          (text, _) <- limitResult runtime (fetchResultText fetched ++ omitted)
           when showOutputBody (present (PresentTextBlock text))
-          finishRaw text
+          finishRawWith images text
+
+    runViewImageTool path = do
+      present (PresentResultLabel context "view_image" ToolOutput)
+      if not (toolRuntimeImageSupport runtime)
+        then finishError "the completion endpoint cannot carry images; use /v1/chat/completions"
+        else do
+          let resolved
+                | isAbsolute path = path
+                | otherwise = workingDirectory </> path
+          result <- loadImageAttachmentNamed path resolved
+          case result of
+            Left message -> finishError message
+            Right image -> do
+              let marker = imageMarker image
+              when showOutputBody (present (PresentGrayLine marker))
+              finishRawWith [image] marker
 
     runSubagentTool agent prompt = do
       result <-
@@ -771,12 +821,19 @@ runToolCallWithPlan runtime conversation call plan = do
       case result of
         Left failure -> finishError (mcpErrorText failure)
         Right outcome -> do
-          let raw =
+          let (raw, rawImages) =
                 case outcome of
-                  McpToolSucceeded text -> text
-                  McpToolFailed text -> text
+                  McpToolSucceeded text attached -> (text, attached)
+                  McpToolFailed text attached -> (text, attached)
+              images
+                | toolRuntimeImageSupport runtime = rawImages
+                | otherwise = []
+              omitted
+                | null images && not (null rawImages) =
+                    "\n[images omitted: the completion endpoint cannot carry images]"
+                | otherwise = ""
           (formatted, _) <-
-            limitResult runtime (trailingNewline raw)
+            limitResult runtime (trailingNewline raw ++ omitted)
           let presentRaw = do
                 present (PresentResultLabel context displayName ToolOutput)
                 when showOutputBody (present (PresentTextBlock formatted))
@@ -784,14 +841,14 @@ runToolCallWithPlan runtime conversation call plan = do
           -- successful result to summarize. It bypasses the result handler and
           -- is recorded as failed.
           case outcome of
-            McpToolFailed _ -> do
+            McpToolFailed _ _ -> do
               presentRaw
-              finishFailure formatted
-            McpToolSucceeded _ -> do
+              finishFailureWith images formatted
+            McpToolSucceeded _ _ -> do
               case handlerConfig of
                 Nothing -> presentRaw
                 Just _ -> pure ()
-              finishResult handlerConfig serverName localName formatted
+              finishResult handlerConfig serverName localName formatted images
 
 -- | Show an MCP call's arguments before it runs or before it is approved.
 presentMcpArguments :: Output -> TurnContext -> String -> Value -> IO ()

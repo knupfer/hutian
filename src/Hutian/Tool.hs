@@ -54,6 +54,7 @@ import Hutian.Tool.Catalog
   , McpTool (..)
   , ToolCatalog
   , catalogMcp
+  , catalogImage
   , catalogShell
   , catalogSubagents
   , catalogWebfetch
@@ -91,6 +92,7 @@ data BuiltinTool
   | BuiltinJobOutput
   | BuiltinJobKill
   | BuiltinWebfetch
+  | BuiltinViewImage
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | A resolved tool name. An MCP tool carries the server that advertised it and
@@ -109,6 +111,7 @@ data ToolAction
   | ReadJobOutput JobId LineCount WaitSeconds
   | KillJob JobId
   | FetchUrl String
+  | ViewImage String
   | RunSubagent SubagentConfig String
   | CallMcp McpServer McpTool Value
   deriving stock (Eq, Show)
@@ -150,6 +153,7 @@ toolDefinitionsFor catalog = map functionToolValue definitions
     definitions =
       shellTools
         ++ webfetchTools
+        ++ imageTools
         ++ subagentDefinitions
         ++ mcpTools
     shellTools
@@ -163,6 +167,9 @@ toolDefinitionsFor catalog = map functionToolValue definitions
       | otherwise = []
     webfetchTools
       | toolPolicyAdvertised (catalogWebfetch catalog) = [webfetchTool]
+      | otherwise = []
+    imageTools
+      | toolPolicyAdvertised (catalogImage catalog) = [viewImageTool]
       | otherwise = []
     subagentDefinitions = map subagentTool (catalogSubagents catalog)
     mcpTools = concatMap serverTools (catalogMcp catalog)
@@ -283,6 +290,23 @@ webfetchTool =
         ]
     )
 
+viewImageTool :: FunctionTool
+viewImageTool =
+  functionTool
+    "view_image"
+    ( "Attach a local image file so a vision-capable model can inspect it. "
+        ++ "The path is resolved inside the sandbox; use PNG, JPEG, GIF, or WebP. "
+        ++ "Use this for screenshots, diagrams, and other visual artifacts."
+    )
+    ( object
+        [ "type" .= ("object" :: String)
+        , "properties" .=
+            object
+              ["path" .= stringProperty "Path to the image file, relative to the working directory or absolute."]
+        , "required" .= ["path" :: String]
+        ]
+    )
+
 subagentTool :: SubagentConfig -> FunctionTool
 subagentTool agent =
   functionTool
@@ -343,6 +367,7 @@ builtinToolName BuiltinJobs = "jobs"
 builtinToolName BuiltinJobOutput = "job_output"
 builtinToolName BuiltinJobKill = "job_kill"
 builtinToolName BuiltinWebfetch = "webfetch"
+builtinToolName BuiltinViewImage = "view_image"
 
 -- | Every name reserved by a built-in tool. The names stay reserved even when a
 -- policy disables the tool, so a later policy change cannot silently shadow a
@@ -382,12 +407,14 @@ builtinPolicy :: ToolCatalog -> BuiltinTool -> ToolPolicy
 builtinPolicy catalog tool =
   case tool of
     BuiltinWebfetch -> catalogWebfetch catalog
+    BuiltinViewImage -> catalogImage catalog
     _ -> catalogShell catalog
 
 builtinDisabledText :: BuiltinTool -> String
 builtinDisabledText tool =
   case tool of
     BuiltinWebfetch -> "the model webfetch tool is disabled"
+    BuiltinViewImage -> "the model view_image tool is disabled"
     _ -> "the model shell tools are disabled"
 
 -- | Resolve every configured tool and the request into an action. Unknown
@@ -420,6 +447,7 @@ actionRequiresApproval action =
   case action of
     RunShell {} -> True
     FetchUrl {} -> True
+    ViewImage {} -> True
     KillJob {} -> True
     CallMcp {} -> True
     ListJobs -> False
@@ -442,6 +470,7 @@ decodeToolAction ref call =
             <*> waitSecondsFrom arguments
         BuiltinJobKill -> KillJob <$> (argumentsObject call >>= jobIdFrom)
         BuiltinWebfetch -> FetchUrl <$> (stringArgument "url" call >>= webUrl)
+        BuiltinViewImage -> ViewImage <$> nonEmptyImagePath call
     SubagentRef agent -> do
       arguments <- argumentsObject call
       prompt <- stringFrom "prompt" arguments
@@ -456,6 +485,13 @@ nonEmptyShellCommand call = do
   if all isSpace command
     then Left "the shell command is empty"
     else Right command
+
+nonEmptyImagePath :: ToolCall -> Either String String
+nonEmptyImagePath call = do
+  path <- stringArgument "path" call
+  if all isSpace path
+    then Left "the image path is empty"
+    else Right path
 
 findMcpTool :: [McpServer] -> String -> Maybe (McpServer, McpTool)
 findMcpTool servers name =

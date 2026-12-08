@@ -11,6 +11,7 @@ import Data.List (isPrefixOf)
 import qualified EditorSpec
 import qualified HistorySpec
 import qualified HighlightSpec
+import qualified ImageSpec
 import qualified InterruptSpec
 import qualified JobsSpec
 import qualified LlmIntegrationSpec
@@ -65,6 +66,7 @@ main = do
         , EditorSpec.tests
         , HistorySpec.tests
         , HighlightSpec.tests
+        , ImageSpec.tests
         , JobsSpec.tests
         , LlmSpec.tests
         , LlmIntegrationSpec.tests
